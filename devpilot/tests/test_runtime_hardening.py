@@ -10,7 +10,11 @@ from devpilot.runtime.custom.context import ContextBuilder
 from devpilot.tools.registry import ToolRegistry
 from devpilot.verification.verifier import VerificationResult, coverage_for
 from tests.runtime.test_runner import (
-    _make_runner, _make_task, _resp_action, _resp_finish, _setup_baseline,
+    _make_runner,
+    _make_task,
+    _resp_action,
+    _resp_finish,
+    _setup_baseline,
 )
 
 
@@ -52,7 +56,9 @@ async def test_early_rejection_retains_repair_after_passing_tool_test(tmp_path):
     assert result.status == "completed", result.error
     assert "Current Phase: implementing" in seen[1]
     assert "missing edge" in seen[1] and "missing edge" in seen[2]
-    state = json.loads((tmp_path / "runs" / result.run_id / "state.json").read_text(encoding="utf-8"))
+    state = json.loads(
+        (tmp_path / "runs" / result.run_id / "state.json").read_text(encoding="utf-8")
+    )
     assert not state["repair_required"]
     assert not state["repair_sources"]
     assert state["retry_count"] == 1
@@ -136,7 +142,9 @@ def test_oversized_latest_plan_is_not_silently_removed():
     from devpilot.runtime.custom.state_manager import StateManager
 
     state = StateManager(RuntimeConfig()).create(_make_task())
-    state.plan = ImplementationPlan(goal="keep", steps=[PlanStep(id=1, description="p" * 40000, status="pending")])
+    state.plan = ImplementationPlan(
+        goal="keep", steps=[PlanStep(id=1, description="p" * 40000, status="pending")]
+    )
     with pytest.raises(ContextBudgetExceeded):
         ContextBuilder(RuntimeConfig(), ToolRegistry()).build(state, ".")
 

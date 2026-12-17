@@ -127,8 +127,13 @@ def test_comparison_evidence_is_bound_and_original_unchanged(tmp_path):
     workspace = tmp_path / "workspaces" / run_id / "repo"
     prepare_task(packaged_baseline(), workspace, "DEV-001")
     apply_dataset_patch(workspace, "DEV-001", "reference")
+    from devpilot.evals.acceptance import BINDINGS
+
     original = {
-        "acceptance_coverage": [{"criterion": str(i), "status": "uncovered"} for i in range(4)]
+        "acceptance_coverage": [
+            {"criterion": text, "status": "uncovered"}
+            for text in [*BINDINGS["DEV-001"], "新增测试"]
+        ]
     }
     output = tmp_path / "runs" / run_id
     output.mkdir(parents=True)
@@ -195,3 +200,105 @@ async def test_successful_evaluation_reason_is_not_error(tmp_path, monkeypatch):
     result = worker.read_json(path)
     assert result["status"] == "completed"
     assert result["error"] is None
+
+
+def test_missing_baseline_does_not_verify_unchanged(tmp_path, monkeypatch):
+    from devpilot.evals.acceptance import BINDINGS
+    from devpilot.web.compare import compare_run
+
+    rid = "run_12345678"
+    (tmp_path / rid / "repo").mkdir(parents=True)
+    settings = Settings(_env_file=None, runs_root=str(tmp_path), workspace_root=str(tmp_path))
+    answers = iter([{"error": "TimeoutExpired"}, {"cases": [{"passed": True} for _ in range(3)]}])
+    monkeypatch.setattr("devpilot.web.compare.probe", lambda *args: next(answers))
+    task = {"acceptance_criteria": list(reversed(BINDINGS["DEV-001"]))}
+    output = compare_run({"run_id": rid, "task": task}, settings)
+    assert output["source"] == "diagnostic_workspace"
+    assert output["acceptance_coverage"][0]["status"] == "uncovered"
+    assert output["after"]["cases"][2]["passed"] is None
+
+
+def test_interrupted_unsafe_resume_and_event_tail(tmp_path):
+    client, jobs = client_for(tmp_path)
+    jid = "c" * 32
+    rid = "run_12345678"
+    path = "/api/jobs/" + jid
+    save(
+        jobs / (jid + ".json"),
+        {
+            "job_id": jid,
+            "status": "interrupted",
+            "run_id": rid,
+            "mode": "real",
+            "task": {"id": "CUSTOM-X"},
+        },
+    )
+    (jobs.parent / rid).mkdir()
+    save(
+        jobs.parent / rid / "checkpoint.json",
+        {
+            "run_id": rid,
+            "purpose": "ordinary",
+            "state": {"task": {"id": "CUSTOM-X"}},
+            "stage": "tool_inflight",
+        },
+    )
+    assert not client.get(path).json()["recovery"]["allowed"]
+    assert client.post(path + "/resume").status_code == 409
+    stream = jobs / (jid + ".events.jsonl")
+    stream.write_bytes(b'{"n":1}\n{"n":')
+    page = client.get(path + "/events?offset=0").json()
+    assert page["events"] == [{"n": 1}]
+    with stream.open("ab") as out:
+        out.write(b"2}\n")
+    assert client.get(path + "/events?offset=" + str(page["offset"])).json()["events"] == [{"n": 2}]
+
+
+async def test_resume_api_dispatches_original_checkpoint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from devpilot.web import worker
+    from tests.runtime.test_recovery import interrupted_run
+    from tests.runtime.test_runner import _make_runner, _make_task, _resp_finish
+
+    task = _make_task()
+    task.id = "CUSTOM-X"
+    base, config, rid, checkpoint = await interrupted_run(tmp_path, task=task)
+    settings = Settings(
+        _env_file=None,
+        runs_root=str(tmp_path / "runs"),
+        workspace_root=str(tmp_path / "workspaces"),
+        api_key="test-only",
+    )
+    client = TestClient(create_app(settings))
+    jid = "d" * 32
+    path = checkpoint.parent.parent / "web-jobs" / (jid + ".json")
+    save(
+        path,
+        {
+            "job_id": jid,
+            "status": "interrupted",
+            "run_id": rid,
+            "mode": "real",
+            "created_at": "2026",
+            "task": task.model_dump(),
+        },
+    )
+    url = "/api/jobs/" + jid
+    assert client.get(url).json()["recovery"]["allowed"]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "devpilot.web.server.subprocess.Popen",
+            lambda *a, **kw: SimpleNamespace(pid=os.getpid()),
+        )
+        assert client.post(url + "/resume").status_code == 202
+        assert client.post(url + "/resume").status_code == 409
+    runner = _make_runner([_resp_finish()], config, base, tmp_path)
+    monkeypatch.setattr(worker, "initialize_components", lambda **kw: runner)
+    monkeypatch.setattr(worker, "workbench_settings", lambda: settings)
+    await worker.execute(path, worker.read_json(path)["launch_id"])
+    job = client.get(url).json()
+    assert job["status"] == "completed"
+    assert job["run_id"] == rid
+    assert job["result"]["budget"]["llm_requests"] == 3
+    assert client.post(url + "/resume").status_code == 409

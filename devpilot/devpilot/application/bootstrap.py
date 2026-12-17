@@ -51,6 +51,14 @@ def load_issue(path: str) -> DevelopmentTask:
     missing = required - set(data)
     if missing:
         raise ValueError(f"Issue YAML missing required fields: {sorted(missing)}")
+    for key in ("acceptance_criteria", "constraints"):
+        items = data.get(key, [])
+        if (
+            not isinstance(items, list)
+            or (key == "acceptance_criteria" and not items)
+            or any(not isinstance(i, str) or not i.strip() for i in items)
+        ):
+            raise ValueError(f"Invalid issue YAML list: {key}")
     metadata = dict(data.get("metadata") or {})
     metadata["issue_file"] = str(p.resolve())
     return DevelopmentTask(

@@ -123,7 +123,9 @@ class ContextBuilder:
             # Repair evidence has its own state field, independent of history.
             for i, message in enumerate(messages):
                 if message.content.startswith("Current Phase:"):
-                    messages[i] = LLMMessage(role="user", content=self._build_state_content(retained))
+                    messages[i] = LLMMessage(
+                        role="user", content=self._build_state_content(retained)
+                    )
                     break
         after = sum(len(m.content) for m in messages)
         if after != before and self.trace_writer:

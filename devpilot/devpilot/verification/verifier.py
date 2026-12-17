@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import sys
 import time
@@ -17,7 +18,12 @@ from devpilot.processes import run_cancellable
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.tools.context import ToolContext
 from devpilot.tools.registry import ToolRegistry
-from devpilot.verification.evidence import is_test, materialize_candidate, read_manifest
+from devpilot.verification.evidence import (
+    candidate_digest,
+    is_test,
+    materialize_candidate,
+    read_manifest,
+)
 
 _FORBIDDEN_FILES = {".env", ".git/config", "id_rsa", "id_ed25519"}
 _MAX_MODIFIED_FILES = 10
@@ -30,6 +36,8 @@ class VerificationResult(BaseModel):
     checks: list[dict[str, Any]]
     failure_reason: str | None = None
     coverage: list[dict] = []
+    candidate_sha256: str | None = None
+    diff_sha256: str | None = None
     evidence_ref: str | None = None
 
 
@@ -64,6 +72,7 @@ class TaskVerifier:
         from devpilot.evals.benchmark import run_independent_suite
 
         checks: list[dict[str, Any]] = []
+        self.last_results.pop(state.run_id, None)
         trusted = self._snapshots.get(state.run_id)
         if trusted is None:
             return VerificationResult(
@@ -99,6 +108,7 @@ class TaskVerifier:
                 ],
                 failure_reason=str(exc),
             )
+        digest = candidate_digest(candidate)
         # Actual files, including untracked additions and deletions, are authoritative.
         state.modified_files = changed
         checks.append(
@@ -187,21 +197,40 @@ class TaskVerifier:
             checks.append(
                 {
                     "name": "required_new_tests",
-                    "passed": bool(additions),
+                    "passed": bool(added and added.status == "PASS" and not added.skipped),
+                    "result": added.model_dump() if added else {},
                     "message": "New tests supplied" if additions else "Issue requires new tests",
                 }
             )
+        if (
+            candidate_digest(candidate) != digest
+            or candidate_digest(Path(workspace_path)) != digest
+        ):
+            return VerificationResult(
+                success=False, checks=checks, failure_reason="Candidate changed during verification"
+            )
+        diff_hash = hashlib.sha256(diff.encode()).hexdigest()
+        for check in checks:
+            if check.get("result"):
+                check["result"]["candidate_sha256"] = digest
         (trusted.parent / "final.diff").write_text(diff, encoding="utf-8", newline="")
         self.last_results[state.run_id] = {
-            "visible": visible.model_dump(),
-            "added": added.model_dump() if added else None,
+            "candidate_sha256": digest,
+            "diff_sha256": diff_hash,
+            "visible": dict(visible.model_dump(), candidate_sha256=digest),
+            "added": dict(added.model_dump(), candidate_sha256=digest) if added else None,
             "candidate": str(candidate),
             "modified_files": changed,
         }
         failed = [c["message"] for c in checks if not c["passed"]]
         return VerificationResult(
-            success=not failed, checks=checks, failure_reason="; ".join(failed) if failed else None,
-            coverage=coverage_for(task, checks), evidence_ref=str(candidate.parent),
+            candidate_sha256=digest,
+            diff_sha256=diff_hash,
+            success=not failed,
+            checks=checks,
+            failure_reason="; ".join(failed) if failed else None,
+            coverage=coverage_for(task, checks),
+            evidence_ref=str(candidate.parent),
         )
 
     async def _check_visible_tests(
@@ -304,14 +333,27 @@ def coverage_for(task: DevelopmentTask, checks: list[dict]) -> list[dict]:
         )
         available = [by_name[name] for name in mapped if name in by_name]
         status = (
-            "uncovered" if not available
-            else "verified" if all(c["passed"] for c in available) else "failed"
+            "uncovered"
+            if not available
+            else "verified"
+            if all(c["passed"] for c in available)
+            else "failed"
         )
-        coverage.append({
-            "index": index, "criterion": criterion, "checks": mapped,
-            "status": status,
-            "evidence_refs": [c.get("result", {}).get("report_file") for c in available
-                              if c.get("result", {}).get("report_file")],
-            "reason": "No deterministic check bound to this condition" if not available else None,
-        })
+        coverage.append(
+            {
+                "id": task.id + "-" + hashlib.sha256(criterion.encode()).hexdigest()[:12],
+                "index": index,
+                "criterion": criterion,
+                "checks": mapped,
+                "status": status,
+                "evidence_refs": [
+                    c.get("result", {}).get("report_file")
+                    for c in available
+                    if c.get("result", {}).get("report_file")
+                ],
+                "reason": "No deterministic check bound to this condition"
+                if not available
+                else None,
+            }
+        )
     return coverage

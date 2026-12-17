@@ -327,6 +327,9 @@ def validate_benchmark(
         "status": "running",
         "planned_count": len(load_manifest()["issues"]),
     }
+    from devpilot.application.bootstrap import load_issue
+    from devpilot.evals.acceptance import acceptance
+
     for issue_id in load_manifest()["issues"]:
         folder = output / issue_id
         folder.mkdir(exist_ok=True)
@@ -340,6 +343,9 @@ def validate_benchmark(
             apply_dataset_patch(candidate, issue_id, "reference")
             positive = run_independent_suite(candidate, hidden_source, folder / "positive", python)
             entry["positive"] = positive.model_dump()
+            task = load_issue(str(resource_root() / "issues" / f"{issue_id}.yaml"))
+            for phase in ("negative", "positive"):
+                entry[phase]["coverage"] = acceptance(task, [], entry[phase], builtin=True)
             visible = run_independent_suite(
                 candidate, candidate / "tests", folder / "visible", python
             )
@@ -358,6 +364,9 @@ def validate_benchmark(
                     candidate, hidden_source, folder / "performance", python, performance=True
                 )
                 entry["performance"] = perf.model_dump()
+                entry["performance"]["coverage"] = acceptance(
+                    task, [], entry["performance"], builtin=True
+                )
                 entry["passed"] = entry["passed"] and perf.status == "PASS"
         except Exception as exc:
             entry.update(passed=False, error=str(exc))

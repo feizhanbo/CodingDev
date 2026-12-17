@@ -13,13 +13,17 @@ from devpilot.security import redact
 from devpilot.web.server import read_json, save, workbench_settings
 
 
-async def execute(path):
+async def execute(path, launch_id=None):
     # Parent publishes the process identity before the worker writes job state.
     for _ in range(100):
         job = read_json(path)
-        if job.get("pid"):
+        if job.get("pid") and job.get("launch_id") == launch_id and (
+            launch_id is None or job.get("status") == "queued"
+        ):
             break
         await asyncio.sleep(0.05)
+    else:
+        return
     settings = workbench_settings()
     job.update(status="running")
     save(path, job)
@@ -44,13 +48,25 @@ async def execute(path):
             runner = initialize_components(
                 settings=settings, fake=job["mode"] == "smoke", on_event=event
             )
-            result = await runner.run(DevelopmentTask.model_validate(job["task"]))
-            job.update(status=result.status, error=result.error)
+            if job.get("resume"):
+                with path.with_suffix(".events.jsonl").open("a", encoding="utf-8") as stream:
+                    stream.write("\n")
+                event("resume_requested", {"run_id": job["run_id"]})
+                result = await runner.resume(job["run_id"])
+            else:
+                result = await runner.run(DevelopmentTask.model_validate(job["task"]))
+            if result.artifact_errors:
+                job.update(status="failed", error="运行证据保存不完整，请检查恢复文件")
+            else:
+                job.update(status=result.status, error=result.error)
     except Exception as exc:
-        job.update(status="failed", error=redact(str(exc), (settings.api_key,)))
+        job.update(
+            status="interrupted" if job.get("resume") else "failed",
+            error=redact(str(exc), (settings.api_key,)),
+        )
     job["finished_at"] = datetime.now(UTC).isoformat()
     save(path, job)
 
 
 if __name__ == "__main__":
-    asyncio.run(execute(Path(sys.argv[1])))
+    asyncio.run(execute(Path(sys.argv[1]), sys.argv[2]))

@@ -58,7 +58,10 @@ async def test_resume_preserves_workspace_steps_budget_guard_and_unknown_usage(t
     assert result.run_id == run_id
     assert result.total_steps == 1
     assert result.budget["llm_requests"] == 3
-    assert Path(runner.sandbox.get_repo_path(run_id), "new.py").read_text(encoding="utf-8") == "answer = 42\n"
+    assert (
+        Path(runner.sandbox.get_repo_path(run_id), "new.py").read_text(encoding="utf-8")
+        == "answer = 42\n"
+    )
     assert runner.metrics.tool_calls == 1
     assert runner.metrics.to_dict()["tokens"] is None
     assert len(runner.metrics.llm_requests) == 3

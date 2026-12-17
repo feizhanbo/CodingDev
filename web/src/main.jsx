@@ -63,6 +63,7 @@ function App() {
     [jobId, setJobId] = useState(() =>
       new URLSearchParams(location.search).get("job"),
     ),
+    [refreshKey, setRefreshKey] = useState(0),
     [job, setJob] = useState(null),
     [events, setEvents] = useState([]),
     [diff, setDiff] = useState(""),
@@ -111,7 +112,7 @@ function App() {
       try {
         const [j, e, d] = await Promise.all([
           api("/jobs/" + jobId),
-          api("/jobs/" + jobId + "/events?cursor=" + cursor.current),
+          api("/jobs/" + jobId + "/events?offset=" + cursor.current),
           api("/jobs/" + jobId + "/diff"),
         ]);
         if (!alive) return;
@@ -125,7 +126,7 @@ function App() {
         );
         setError("");
         setEvents((old) => [...old, ...e.events]);
-        cursor.current = e.cursor;
+        cursor.current = e.offset;
         setDiff(d.diff);
         refresh();
         if (["queued", "running"].includes(j.status) || e.events.length === 500)
@@ -142,7 +143,7 @@ function App() {
       alive = false;
       clearTimeout(timer);
     };
-  }, [jobId]);
+  }, [jobId, refreshKey]);
   useEffect(() => {
     if (!playing) return;
     const timer = setInterval(
@@ -160,6 +161,7 @@ function App() {
   }, [playing, speed, events.length]);
   const choose = (id) => {
     history.replaceState(null, "", id ? "?job=" + id : location.pathname);
+    selection.current = id;
     setJobId(id);
     setReplay(false);
     setPlaying(false);
@@ -199,14 +201,31 @@ function App() {
       setBusy(false);
     }
   };
+  const resume = async () => {
+    setBusy(true);
+    try {
+      await post("/jobs/" + jobId + "/resume", {});
+      if (selection.current === jobId) {
+        setReplay(false);
+        setPlaying(false);
+        setRefreshKey((x) => x + 1);
+      }
+      refresh();
+    } catch (e) {
+      if (selection.current === jobId) setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
   const compare = async () => {
     setBusy(true);
     setError("");
     try {
       const c = await post("/jobs/" + jobId + "/compare", {});
-      setJob((j) => ({ ...j, comparison: c }));
+      setJob((j) => selection.current === jobId && j?.job_id === jobId && j.run_id === c.run_id
+        ? { ...j, comparison: c } : j);
     } catch (e) {
-      setError(e.message);
+      if (selection.current === jobId) setError(e.message);
     } finally {
       setBusy(false);
     }
@@ -216,7 +235,7 @@ function App() {
     visible = replay ? events.slice(0, position) : events,
     result = job?.result,
     coverage =
-      job?.comparison?.acceptance_coverage || result?.acceptance_coverage || [],
+      job?.evaluation?.acceptance_coverage || result?.acceptance_coverage || [],
     evaluation = job?.evaluation;
   const latestPhase = [...visible]
     .reverse()
@@ -398,6 +417,7 @@ function App() {
               onChange={(e) => {
                 setSelected(e.target.value);
                 history.replaceState(null, "", location.pathname);
+                selection.current = null;
                 setJobId(null);
                 setJob(null);
                 setEvents([]);
@@ -616,6 +636,14 @@ function App() {
                 {job?.error && job.status !== "completed" && (
                   <div className="error">{job.error}</div>
                 )}
+                {job?.recovery && (
+                  <div>
+                    <p>{job.recovery.reason}</p>
+                    {job.recovery.allowed && (
+                      <button disabled={busy || active} onClick={resume}>从检查点继续</button>
+                    )}
+                  </div>
+                )}
                 <div className="evidence-cards">
                   <div>
                     <small>Runtime</small>
@@ -672,7 +700,11 @@ function App() {
                             ? "失败"
                             : "未验证"}
                       </span>
-                      <span>{c.criterion}</span>
+                      <span>{c.criterion}
+                        <small style={{display:"block",overflowWrap:"anywhere"}}>
+                          {c.checks?.join(" · ")} {c.reason}
+                        </small>
+                      </span>
                     </div>
                   ))
                 ) : (
@@ -681,7 +713,7 @@ function App() {
                 <details>
                   <summary>查看原始验证证据</summary>
                   <pre>
-                    {JSON.stringify(result?.verification || {}, null, 2)}
+                    {JSON.stringify({coverage, verification: result?.verification, evaluation: evaluation?.verification}, null, 2)}
                   </pre>
                 </details>
               </div>
@@ -768,7 +800,7 @@ function App() {
                                   "badge " + (c.passed ? "completed" : "failed")
                                 }
                               >
-                                {c.passed ? "检查通过" : "检查失败"}
+                                {c.passed == null ? "缺少基线" : c.passed ? "检查通过" : "检查失败"}
                               </span>
                             )}
                           </h4>
@@ -817,7 +849,7 @@ function App() {
                     })}
                   </div>
                   <p className="hash">
-                    候选代码 SHA-256：{job.comparison.candidate_sha256}
+                    {job.comparison.source === "verified_snapshot" ? "验证快照" : "诊断快照（不计入验收）"} SHA-256：{job.comparison.candidate_sha256}
                     <br />
                     证据时间：{job.comparison.created_at}
                   </p>

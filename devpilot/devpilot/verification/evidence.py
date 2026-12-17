@@ -115,6 +115,12 @@ def check_integrity(repo: Path, trusted: Path) -> tuple[dict, list[str], list[st
     return current, changed, violations
 
 
+def candidate_digest(repo: Path) -> str:
+    if not repo.is_dir() or repo.is_symlink():
+        raise ValueError("Candidate snapshot unavailable")
+    return hashlib.sha256(json.dumps(inventory(repo), sort_keys=True).encode()).hexdigest()
+
+
 def materialize_candidate(
     repo: Path, trusted: Path, artifacts: Path
 ) -> tuple[Path, str, list[str]]:
@@ -129,6 +135,8 @@ def materialize_candidate(
         target = b / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repo / relative, target)
+    if inventory(b) != current:
+        raise ValueError("Candidate changed during snapshot")
     process = subprocess.run(
         [
             "git",

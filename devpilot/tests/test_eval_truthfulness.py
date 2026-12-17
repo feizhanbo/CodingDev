@@ -52,7 +52,19 @@ async def test_capability_verdict_requires_trusted_evidence(
         "_init_components",
         lambda **kwargs: initialize_components(fake=True, settings=settings),
     )
+    original = evaluator._run_hidden_tests
+
+    def evaluate_snapshot(issue_id, run_id, sandbox, candidate):
+        workspace = Path(sandbox.get_repo_path(run_id))
+        assert candidate != workspace
+        (workspace / "calculator.py").write_text("def add(a,b): return -100")
+        return original(issue_id, run_id, sandbox, candidate)
+
+    monkeypatch.setattr(evaluator, "_run_hidden_tests", evaluate_snapshot)
     result = await evaluator.run_eval("DEV-001", fake=False)
+    digest = result.verification["candidate_sha256"]
+    for suite in ("visible", "hidden", "added"):
+        assert result.verification[suite]["candidate_sha256"] == digest
     assert result.evaluation_status == status, result
     assert result.task_success is success
     assert result.evaluation_mode == "capability"

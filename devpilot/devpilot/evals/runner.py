@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import re
 import subprocess
 import tempfile
@@ -18,11 +19,13 @@ from pydantic import BaseModel, Field
 from devpilot.domain.result import AgentRunResult
 from devpilot.domain.state import DevPilotState
 from devpilot.domain.task import DevelopmentTask
+from devpilot.evals.acceptance import acceptance
 from devpilot.evals.metrics import collect_metrics
 from devpilot.runtime.base import AgentRunner, RuntimeConfig
 from devpilot.security import redact
 from devpilot.settings import Settings
 from devpilot.storage import atomic_write, tree_bytes
+from devpilot.verification.evidence import candidate_digest
 from devpilot.workspace.sandbox import SandboxWorkspace
 
 _PASSED_RE = re.compile(r"(\d+) passed")
@@ -33,6 +36,7 @@ class EvalResult(BaseModel):
     """Result of evaluating a single issue."""
 
     schema_version: int = 2
+    acceptance_coverage: list[dict] = Field(default_factory=list)
     evaluation_mode: Literal["smoke", "capability"] = "capability"
     evaluation_status: Literal["PASS", "FAIL", "NOT_EVALUATED", "ERROR"] = "NOT_EVALUATED"
     evaluation_reason: str | None = None
@@ -127,13 +131,37 @@ class EvalRunner:
             evidence = runner.verifier.last_results.get(run_result.run_id, {})
             visible = evidence.get("visible", {})
             self.deadline = runner.deadline
+            completed = not fake and run_result.status == "completed"
+            digest = evidence.get("candidate_sha256") if completed else None
+            candidate = Path(evidence["candidate"]) if digest else None
+            if completed:
+                verified = run_result.verification or {}
+                if (
+                    not digest
+                    or candidate_digest(candidate) != digest
+                    or verified.get("candidate_sha256") != digest
+                    or not verified.get("success")
+                    or verified.get("diff_sha256") != evidence.get("diff_sha256")
+                ):
+                    raise ValueError("Missing or changed verification snapshot")
+                if run_result.artifact_errors:
+                    raise ValueError("Incomplete runtime artifacts")
             hidden = (
                 {"status": "NOT_EVALUATED", "details": "Smoke does not run hidden acceptance tests"}
                 if fake
                 else await asyncio.to_thread(
-                    self._run_hidden_tests, issue_id, run_result.run_id, runner.sandbox
+                    self._run_hidden_tests, issue_id, run_result.run_id, runner.sandbox, candidate
                 )
             )
+            if completed:
+                diff = Path(runner.sandbox.get_runs_dir(run_result.run_id)) / "final.diff"
+                if (
+                    candidate_digest(candidate) != digest
+                    or hashlib.sha256(diff.read_bytes()).hexdigest() != evidence["diff_sha256"]
+                    or visible.get("candidate_sha256") != digest
+                ):
+                    raise ValueError("Inconsistent candidate or diff evidence")
+                hidden["candidate_sha256"] = digest
             if fake:
                 status = "PASS" if run_result.status == "completed" else "FAIL"
                 reason = "Runtime smoke only; excluded from capability success rate"
@@ -175,7 +203,21 @@ class EvalRunner:
                 else None,
                 known_tokens=runner.metrics.tokens_used if hasattr(runner, "metrics") else 0,
                 llm_requests=run_result.budget.get("llm_requests", 0),
-                verification={"visible": visible, "hidden": hidden, "added": evidence.get("added")},
+                acceptance_coverage=acceptance(
+                    task,
+                    (run_result.verification or {}).get("checks", []) if completed else [],
+                    hidden if completed else {},
+                    builtin=builtin
+                    and self.hidden_tests_dir.resolve()
+                    == (resource_root() / "hidden_tests").resolve(),
+                ),
+                verification={
+                    "visible": visible,
+                    "hidden": hidden,
+                    "added": evidence.get("added"),
+                    "candidate_sha256": digest,
+                    "diff_sha256": evidence.get("diff_sha256") if completed else None,
+                },
                 artifact_errors=run_result.artifact_errors,
                 recovery_file=run_result.recovery_file,
             )
@@ -191,7 +233,7 @@ class EvalRunner:
                 error=redact(str(exc), (self.settings.api_key,)),
                 task_success=None,
                 visible_test_pass_rate=None,
-                agent_status="failed",
+                agent_status=run_result.status if "run_result" in locals() else "failed",
             )
             sandbox = (
                 runner.sandbox
@@ -208,6 +250,9 @@ class EvalRunner:
                 evaluation.run_id, "eval_result.json", evaluation.model_dump_json(indent=2)
             )
         except OSError as exc:
+            evaluation.evaluation_status = "ERROR"
+            evaluation.task_success = None
+            evaluation.evaluation_reason = "Failed to persist evaluation evidence"
             evaluation.artifact_errors.append(f"eval_result.json: {type(exc).__name__}")
             path = (
                 Path(tempfile.gettempdir()) / "devpilot-recovery" / f"eval-{evaluation.run_id}.json"
@@ -287,6 +332,7 @@ class EvalRunner:
         issue_id: str,
         run_id: str,
         sandbox: SandboxWorkspace,
+        candidate: Path | None = None,
     ) -> dict:
         """Hidden test contents remain outside the Agent workspace and its observations."""
         from devpilot.evals.benchmark import (
@@ -313,7 +359,7 @@ class EvalRunner:
             run_id, tree_bytes(self.hidden_tests_dir / issue_id) + self.config.max_test_output_bytes
         )
         suite = run_independent_suite(
-            Path(sandbox.get_repo_path(run_id)),
+            candidate or Path(sandbox.get_repo_path(run_id)),
             self.hidden_tests_dir / issue_id,
             Path(sandbox.get_runs_dir(run_id)) / "hidden",
             self.settings.test_python,
@@ -423,6 +469,9 @@ class EvalRunner:
                 f"{duration:<10}"
             )
 
+            if r.acceptance_coverage and r.evaluation_mode == "capability":
+                verified = sum(c["status"] == "verified" for c in r.acceptance_coverage)
+                lines.append(f"  Criteria verified: {verified}/{len(r.acceptance_coverage)}")
         total = len(results)
         capability = [r for r in results if r.evaluation_mode == "capability"]
         counts = {

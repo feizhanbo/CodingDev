@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from devpilot.application.bootstrap import load_issue
 from devpilot.evals.benchmark import resource_root
+from devpilot.runtime.custom.recovery import Checkpoint
 from devpilot.security import redact
 from devpilot.settings import Settings
 from devpilot.storage import RunLock, atomic_write
@@ -118,7 +119,10 @@ def create_app(settings=None):
         if job["status"] in {"queued", "running"}:
             try:
                 process = psutil.Process(job["pid"])
-                alive = abs(process.create_time() - job["process_started"]) < 1
+                alive = (
+                    abs(process.create_time() - job["process_started"]) < 1
+                    and process.status() != psutil.STATUS_ZOMBIE
+                )
             except (psutil.Error, KeyError):
                 alive = False
             if not alive:
@@ -165,6 +169,91 @@ def create_app(settings=None):
             key=lambda j: j["created_at"],
             reverse=True,
         )
+
+    def launch(job):
+        jid = job["job_id"]
+        job["launch_id"] = uuid.uuid4().hex
+        worker_env = {k: v for k, v in os.environ.items() if not k.startswith("DEVPILOT_")}
+        worker_env.update(
+            {
+                "DEVPILOT_" + k.upper(): str(v)
+                for k, v in settings.model_dump().items()
+                if v is not None
+            }
+        )
+        for key in ("runs_root", "workspace_root", "base_repo"):
+            worker_env["DEVPILOT_" + key.upper()] = str(Path(getattr(settings, key)).resolve())
+        with (jobs / (jid + ".log")).open("a", encoding="utf-8") as log:
+            proc = subprocess.Popen(
+                [sys.executable, "-m", "devpilot.web.worker", str(job_path(jid)), job["launch_id"]],
+                cwd=ROOT,
+                env=worker_env,
+                stdout=log,
+                stderr=log,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        job.update(pid=proc.pid, process_started=psutil.Process(proc.pid).create_time())
+        save(job_path(jid), job)
+        return job
+
+    def recovery(job):
+        def blocked(reason):
+            return {"allowed": False, "reason": reason}
+
+        if job.get("mode") != "real" or not job.get("task", {}).get("id", "").startswith("CUSTOM-"):
+            return blocked("仅支持恢复真实自定义任务。预置评测和自检请重新执行。")
+        if artifact(job, "result.json"):
+            return blocked("已有终态结果，请查看原始记录。")
+        path = artifact(job, "checkpoint.json")
+        if not path:
+            return blocked("未找到检查点。")
+        try:
+            checkpoint = Checkpoint.model_validate(read_json(path))
+        except ValueError:
+            return blocked("检查点已损坏或版本不兼容。")
+        if (
+            checkpoint.purpose != "ordinary"
+            or checkpoint.run_id != job["run_id"]
+            or checkpoint.state.run_id != job["run_id"]
+            or checkpoint.state.task.id != job["task"]["id"]
+        ):
+            return blocked("检查点与当前任务不匹配。")
+        if checkpoint.stage not in ("ready", "llm_inflight") or checkpoint.state.phase in {
+            "completed",
+            "failed",
+        }:
+            return blocked("无法安全重放工具、验证或终态操作，请检查已有证据。")
+        if (
+            checkpoint.deadline_at <= datetime.now(UTC).timestamp()
+            or checkpoint.remaining_seconds <= 0
+        ):
+            return blocked("原运行时间预算已耗尽，请重新执行。")
+        return {
+            "allowed": True,
+            "stage": checkpoint.stage,
+            "reason": "沿用原预算和工作区。中断的模型请求可能重新计费。",
+        }
+
+    @app.post("/api/jobs/{job_id}/resume", status_code=202)
+    def resume(job_id: str):
+        try:
+            with RunLock(jobs / ".admission.lock"):
+                job = get_job(job_id)
+                if job["status"] != "interrupted":
+                    raise HTTPException(409, "只能恢复已中断的任务")
+                info = recovery(job)
+                if not info["allowed"]:
+                    raise HTTPException(409, info["reason"])
+                if not settings.api_key:
+                    raise HTTPException(400, "请先配置模型 API Key")
+                if any(j["status"] in {"running", "queued"} for j in list_jobs()):
+                    raise HTTPException(409, "已有任务正在执行")
+                job.update(status="queued", resume=True, error=None)
+                for key in ("pid", "process_started", "finished_at"):
+                    job.pop(key, None)
+                return launch(job)
+        except BlockingIOError as exc:
+            raise HTTPException(409, "任务启动中") from exc
 
     @app.post("/api/jobs", status_code=202)
     def start(body: StartRequest):
@@ -225,37 +314,15 @@ def create_app(settings=None):
                     "created_at": datetime.now(UTC).isoformat(),
                     "run_id": None,
                 }
-                save(job_path(jid), job)
-                worker_env = {k: v for k, v in os.environ.items() if not k.startswith("DEVPILOT_")}
-                worker_env.update(
-                    {
-                        "DEVPILOT_" + k.upper(): str(v)
-                        for k, v in settings.model_dump().items()
-                        if v is not None
-                    }
-                )
-                for key in ("runs_root", "workspace_root", "base_repo"):
-                    worker_env["DEVPILOT_" + key.upper()] = str(
-                        Path(getattr(settings, key)).resolve()
-                    )
-                with (jobs / (jid + ".log")).open("w", encoding="utf-8") as log:
-                    proc = subprocess.Popen(
-                        [sys.executable, "-m", "devpilot.web.worker", str(job_path(jid))],
-                        cwd=ROOT,
-                        env=worker_env,
-                        stdout=log,
-                        stderr=log,
-                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    )
-                job.update(pid=proc.pid, process_started=psutil.Process(proc.pid).create_time())
-                save(job_path(jid), job)
-                return job
+                return launch(job)
         except BlockingIOError as exc:
             raise HTTPException(409, "任务启动中") from exc
 
     @app.get("/api/jobs/{job_id}")
     def detail(job_id: str):
         job = get_job(job_id)
+        if job["status"] == "interrupted":
+            job["recovery"] = recovery(job)
         for name, file in [
             ("result", "result.json"),
             ("evaluation", "eval_result.json"),
@@ -267,7 +334,7 @@ def create_app(settings=None):
         return json.loads(redact(json.dumps(job), (settings.api_key,)))
 
     @app.get("/api/jobs/{job_id}/events")
-    def events(job_id: str, cursor: int = 0):
+    def events(job_id: str, cursor: int = 0, offset: int | None = None):
         get_job(job_id)
         p = jobs / (job_id + ".events.jsonl")
         values = []
@@ -275,14 +342,30 @@ def create_app(settings=None):
             legacy_path = artifact(get_job(job_id), "trace.jsonl")
             if legacy_path:
                 p = legacy_path
+        position = count = 0
         if p.is_file():
-            for line in p.read_text(encoding="utf-8").splitlines():
-                try:
-                    values.append(json.loads(line))
-                except ValueError:
-                    break
-        cursor = max(0, cursor)
-        return {"events": values[cursor : cursor + 500], "cursor": min(len(values), cursor + 500)}
+            with p.open("rb") as stream:
+                if offset is not None and 0 <= offset <= p.stat().st_size:
+                    stream.seek(offset)
+                    position = offset
+                while len(values) < 500:
+                    line = stream.readline()
+                    if not line:
+                        break
+                    try:
+                        value = json.loads(line)
+                    except ValueError:
+                        if not line.endswith(b"\n"):
+                            break
+                        position = stream.tell()
+                        continue
+                    position = stream.tell()
+                    if offset is not None or count >= cursor:
+                        values.append(value)
+                    count += 1
+        if offset is not None:
+            return {"events": values, "offset": position}
+        return {"events": values, "cursor": count}
 
     @app.get("/api/jobs/{job_id}/diff")
     def diff(job_id: str):

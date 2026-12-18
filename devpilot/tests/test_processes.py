@@ -149,3 +149,23 @@ def test_job_assignment_failure_cannot_start_candidate(tmp_path, monkeypatch):
             timeout=5,
         )
     assert not (tmp_path / "unsafe").exists()
+
+
+def test_git_init_transient_probe_rechecks_without_following_links(tmp_path, monkeypatch):
+    from devpilot.processes import _check_live_capacity
+    from devpilot.storage import tree_bytes
+
+    git = tmp_path / ".git"
+    git.mkdir()
+    probe = git / "t123456"
+    try:
+        probe.symlink_to("testing")
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    with pytest.raises(PermissionError):
+        _check_live_capacity(tree_bytes, True, tmp_path)
+    with pytest.raises(PermissionError):
+        _check_live_capacity(tree_bytes, False, tmp_path)
+    monkeypatch.setattr("devpilot.processes.time.sleep", lambda _: probe.unlink())
+    _check_live_capacity(tree_bytes, True, tmp_path)
+    assert not probe.is_symlink()

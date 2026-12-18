@@ -104,6 +104,17 @@ class ProcessResult:
         return self.exit_code
 
 
+def _check_live_capacity(check, git_init, *args):
+    """Git probes symlink support during init. Retry the entire check once."""
+    try:
+        check(*args)
+    except PermissionError:
+        if not git_init:
+            raise
+        time.sleep(0.01)
+        check(*args)
+
+
 def run_process(
     command: list[str],
     *,
@@ -132,6 +143,7 @@ def run_process(
         if os.name == "nt"
         else {"start_new_session": True}
     )
+    git_init = command == ["git", "init"]
     launch = command
     payload = stdin or b""
     if os.name == "nt":
@@ -202,7 +214,7 @@ def run_process(
                 accepted = data[:available].decode("utf-8", errors="ignore")
                 encoded = accepted.encode("utf-8")
                 if quota is not None:
-                    quota.check(len(encoded))
+                    _check_live_capacity(quota.check, git_init, len(encoded))
                 handle.write(encoded)
                 handle.flush()
                 output[index].append(accepted)
@@ -237,7 +249,7 @@ def run_process(
             reader.start()
         writer.start()
         while True:
-            check_active_capacity()
+            _check_live_capacity(check_active_capacity, git_init)
             result.timed_out = time.monotonic() - started >= timeout
             result.cancelled = cancel is not None and cancel.is_set()
             result.output_limited = limited.is_set()

@@ -36,6 +36,7 @@ class EvalResult(BaseModel):
     """Result of evaluating a single issue."""
 
     schema_version: int = 2
+    skill: dict | None = None
     acceptance_coverage: list[dict] = Field(default_factory=list)
     evaluation_mode: Literal["smoke", "capability"] = "capability"
     evaluation_status: Literal["PASS", "FAIL", "NOT_EVALUATED", "ERROR"] = "NOT_EVALUATED"
@@ -179,6 +180,7 @@ class EvalRunner:
             metrics = self._collect_metrics(run_result, state)
             total = visible.get("passed", 0) + visible.get("failed", 0)
             evaluation = EvalResult(
+                skill=run_result.skill,
                 issue_id=issue_id,
                 run_id=run_result.run_id,
                 evaluation_mode=mode,
@@ -228,6 +230,7 @@ class EvalRunner:
                 issue_id=issue_id,
                 run_id=run_result.run_id if "run_result" in locals() else fallback_id,
                 evaluation_mode=mode,
+                skill=run_result.skill if "run_result" in locals() else None,
                 evaluation_status="ERROR",
                 evaluation_reason=redact(str(exc), (self.settings.api_key,)),
                 error=redact(str(exc), (self.settings.api_key,)),

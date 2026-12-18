@@ -197,6 +197,8 @@ def run(
     test_python: str | None = typer.Option(None, help="Target pytest Python interpreter"),
     env_file: str = typer.Option(".env", help="Configuration dotenv file"),
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+    skill: str | None = typer.Option(None, "--skill"),
+    skill_mode: str | None = typer.Option(None, "--skill-mode"),
 ) -> None:
     """Run DevPilot on a development issue."""
     # 1. Load issue from YAML
@@ -205,7 +207,19 @@ def run(
 
     # 2. Initialize components
     overrides = {"test_python": test_python} if test_python else {}
+    if skill_mode is not None or skill is not None:
+        overrides.update(
+            skill_name=skill, skill_mode=skill_mode if skill_mode is not None else "manual"
+        )
+    elif fake:
+        overrides.update(skill_name=None, skill_mode="off")
+    from devpilot.skills.models import SkillOptions
+
     settings = Settings(_env_file=env_file, **overrides)
+    try:
+        SkillOptions(mode=settings.skill_mode, name=settings.skill_name)
+    except ValueError as exc:
+        raise typer.BadParameter("Choose off, auto, or manual with --skill NAME") from exc
     config = settings.runtime_config()
     callback = _make_rich_callback(task.id, verbose=verbose)
     runner = initialize_components(
@@ -299,6 +313,10 @@ def inspect(
         result_table.add_column("Field", style="bold cyan")
         result_table.add_column("Value")
         status = result_data.get("status", "")
+        if result_data.get("skill"):
+            console.print_json(data=result_data["skill"])
+        else:
+            console.print("Skill: historical record (unknown)")
         status_style = "green" if status == "completed" else "red"
         result_table.add_row("Status", f"[{status_style}]{status}[/]")
         result_table.add_row("Task ID", result_data.get("task_id", ""))
@@ -427,12 +445,26 @@ def eval(
     env_file: str = typer.Option(".env", help="Configuration dotenv file"),
     issues_dir: str | None = typer.Option(None, help="Override packaged issue directory"),
     hidden_tests_dir: str | None = typer.Option(None, help="Override hidden test directory"),
+    skill: str | None = typer.Option(None, "--skill"),
+    skill_mode: str | None = typer.Option(None, "--skill-mode"),
 ) -> None:
     """Run evaluation on issues."""
     from devpilot.evals.runner import EvalRunner
 
     overrides = {"test_python": test_python} if test_python else {}
+    if skill_mode is not None or skill is not None:
+        overrides.update(
+            skill_name=skill, skill_mode=skill_mode if skill_mode is not None else "manual"
+        )
+    elif fake:
+        overrides.update(skill_name=None, skill_mode="off")
+    from devpilot.skills.models import SkillOptions
+
     settings = Settings(_env_file=env_file, **overrides)
+    try:
+        SkillOptions(mode=settings.skill_mode, name=settings.skill_name)
+    except ValueError as exc:
+        raise typer.BadParameter("Choose off, auto, or manual with --skill NAME") from exc
     ws_config = settings.workspace_config()
     from devpilot.evals.benchmark import packaged_baseline
 

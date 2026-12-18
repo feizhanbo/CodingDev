@@ -100,6 +100,15 @@ class ContextBuilder:
 
         return self._enforce_limit(messages, state)
 
+    def append_skill(self, messages, state, session, manager):
+        remaining = (
+            self.max_context_chars - self.reserved_chars - sum(len(m.content) for m in messages)
+        )
+        block = manager.render(session, state.phase, state.repair_required, remaining)
+        if block.text:
+            messages.append(LLMMessage(role="user", content=block.text))
+        return block
+
     def _enforce_limit(self, messages: list[LLMMessage], state: DevPilotState) -> list[LLMMessage]:
         limit = self.max_context_chars - self.reserved_chars
         before = sum(len(m.content) for m in messages)
@@ -130,10 +139,16 @@ class ContextBuilder:
         after = sum(len(m.content) for m in messages)
         if after != before and self.trace_writer:
             self.trace_writer.write_event(
-                state.run_id, state.total_steps, state.phase, "context_compacted",
-                data={"before_chars": before + self.reserved_chars,
-                      "after_chars": after + self.reserved_chars,
-                      "retained_observations": len(remaining), "reason": "context_budget"},
+                state.run_id,
+                state.total_steps,
+                state.phase,
+                "context_compacted",
+                data={
+                    "before_chars": before + self.reserved_chars,
+                    "after_chars": after + self.reserved_chars,
+                    "retained_observations": len(remaining),
+                    "reason": "context_budget",
+                },
             )
         return messages
 
@@ -190,10 +205,20 @@ class ContextBuilder:
             report = state.verification_report
             content += "\n--- INDEPENDENT VERIFICATION FAILURE ---\n"
             content += self._truncate(report.get("failure_reason") or "Verification rejected", 1500)
-            content += "\n" + self._format_observation_data(Observation(
-                step_id=state.total_steps, source="verifier", name="verification_failed",
-                success=False, summary="Verification rejected", data=report,
-            )) + "\n"
+            content += (
+                "\n"
+                + self._format_observation_data(
+                    Observation(
+                        step_id=state.total_steps,
+                        source="verifier",
+                        name="verification_failed",
+                        success=False,
+                        summary="Verification rejected",
+                        data=report,
+                    )
+                )
+                + "\n"
+            )
 
         # Repair requirement (when tests fail and need fixing)
         if state.repair_required and not emitted_test_failure:

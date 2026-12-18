@@ -19,6 +19,7 @@ class AgentRunResult(BaseModel):
     total_steps: int
     modified_files: list[str] = []
     observations: list[Observation] = []
+    skill: dict | None = None
     final_diff: str | None = None
     summary: str | None = None
     risk: str | None = None

@@ -16,12 +16,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from devpilot.domain.state import DevPilotState
 from devpilot.security import forbidden, linked
+from devpilot.skills.models import SkillRecord
 
 
 class Checkpoint(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
 
-    schema_version: Literal[1] = 1
+    schema_version: Literal[2]
+    skill: SkillRecord
     run_id: str = Field(pattern=r"^run_[0-9a-f]{8}$")
     stage: Literal["ready", "llm_inflight", "tool_inflight", "verifier_inflight", "terminal"]
     state: DevPilotState

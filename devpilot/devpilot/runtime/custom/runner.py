@@ -35,6 +35,8 @@ from devpilot.runtime.custom.recovery import (
 )
 from devpilot.runtime.custom.state_manager import StateManager
 from devpilot.security import permitted_files, redact
+from devpilot.skills.manager import SkillManager
+from devpilot.skills.models import SkillRecord
 from devpilot.storage import ArtifactQuotaExceeded, RunLock, atomic_write, tree_bytes
 from devpilot.tools.context import ToolContext, ToolResult
 from devpilot.tools.registry import ToolRegistry
@@ -67,9 +69,12 @@ class CustomAgentRunner:
         trace_writer: TraceWriter | None = None,
         metrics: MetricsCollector | None = None,
         file_cache: ReadFileCache | None = None,
+        skill_manager: SkillManager | None = None,
     ) -> None:
         if verifier is None:
             raise ValueError("A verifier is required for every run")
+        self.skill_manager = skill_manager or SkillManager()
+        self.skill_record = None
         self.agent = agent
         self.registry = registry
         self.sandbox = sandbox
@@ -195,10 +200,23 @@ class CustomAgentRunner:
                 raise ValueError("Workspace changed since checkpoint")
             if recovery_inventory(directory / "trusted") != checkpoint.trusted:
                 raise ValueError("Trusted evidence changed since checkpoint")
-            return await self._run(checkpoint.state.task, run_id, checkpoint)
+            try:
+                session = self.skill_manager.prepare(
+                    checkpoint.state.task, self.registry.names, restore=checkpoint.skill
+                )
+            except (OSError, ValueError) as exc:
+                self._skill_event(checkpoint.state, "skill_restore_rejected", {"reason": str(exc)})
+                raise
+            return await self._run(checkpoint.state.task, run_id, checkpoint, session)
+
+    def _skill_event(self, state, event, data):
+        self._trace(state.run_id, state.total_steps, state.phase, event, data=data)
+        self._emit(
+            event, dict(data, run_id=state.run_id, step=state.total_steps, phase=state.phase)
+        )
 
     async def _run(
-        self, task: DevelopmentTask, run_id: str, recovery: Checkpoint | None = None
+        self, task: DevelopmentTask, run_id: str, recovery: Checkpoint | None = None, session=None
     ) -> AgentRunResult:
         """Execute or restore the loop; synchronous preparation is measured separately."""
         start_time = recovery.started_at if recovery else time.time()
@@ -212,6 +230,7 @@ class CustomAgentRunner:
         self.attempts_in_turn = 0
         self.started_at = start_time
         self.deadline_at = 0.0
+        self.skill_record = None
         self.identity = ""
         # 1. Initialize state
         state = recovery.state if recovery else self.state_manager.create(task, run_id)
@@ -229,6 +248,25 @@ class CustomAgentRunner:
         try:
             self._trace(run_id, 0, state.phase, "run_started")
             # 2. Create workspace and freeze trusted evidence before any action.
+            session = session or self.skill_manager.prepare(task, self.registry.names)
+            binding = session.binding
+            self.skill_record = (
+                recovery.skill
+                if recovery
+                else SkillRecord(binding=binding, binding_sha256=binding.binding_sha256)
+            )
+            tools = self.registry
+            if set(binding.effective_tools) != set(tools.names):
+                tools = tools.scoped(binding.effective_tools)
+            self.context_builder.registry = tools
+            self.agent.registry = tools
+            if binding.options.mode != "off":
+                event = "skill_selected" if session.document else "skill_abstained"
+                self._skill_event(
+                    state,
+                    "skill_restored" if recovery else event,
+                    self.skill_record.model_dump(mode="json"),
+                )
             self.identity = runtime_identity(self)
             if recovery:
                 workspace_path = self.sandbox.get_repo_path(run_id)
@@ -274,6 +312,11 @@ class CustomAgentRunner:
                 self.loop_guard.check_max_steps(state)
 
                 messages = self.context_builder.build(state, workspace_path)
+                block = (
+                    self.context_builder.append_skill(messages, state, session, self.skill_manager)
+                    if session.document
+                    else None
+                )
                 # Retry LLM call on empty/error responses
                 decision = None
                 if self.attempts_in_turn >= 3:
@@ -286,6 +329,19 @@ class CustomAgentRunner:
                         self.request_count += 1
                         self.attempts_in_turn = _attempt + 1
                         self.agent.last_request = None
+                        if block:
+                            self.skill_record.injections += bool(block.text)
+                            self.skill_record.characters += len(block.text)
+                            self.skill_record.reductions += block.reduced
+                            self._skill_event(
+                                state,
+                                "skill_rendered",
+                                {
+                                    "chars": len(block.text),
+                                    "reduced": block.reduced,
+                                    "request": self.request_count,
+                                },
+                            )
                         self._checkpoint(state, "llm_inflight")
                         timeout = min(self.config.llm_timeout_seconds, self._remaining())
                         decision = await asyncio.wait_for(self.agent.decide(messages), timeout)
@@ -511,7 +567,11 @@ class CustomAgentRunner:
 
                     # Check read_file cache before executing the tool
                     tool_name = decision.action.tool
-                    is_read_file = tool_name == "repo.read_file"
+                    allowed = tools.permits(tool_name)
+                    if not allowed:
+                        self.skill_record.denials += 1
+                        self._skill_event(state, "skill_tool_denied", {"tool": tool_name})
+                    is_read_file = allowed and tool_name == "repo.read_file"
                     cached_result = None
                     if is_read_file:
                         rel_path = decision.action.arguments.get("path", "")
@@ -525,11 +585,11 @@ class CustomAgentRunner:
                     if cached_result is not None:
                         tool_result = cached_result
                     else:
-                        if tool_name == "test.run":
+                        if allowed and tool_name == "test.run":
                             self.sandbox.check_artifacts(run_id, self.config.max_test_output_bytes)
                         self._checkpoint(state, "tool_inflight")
                         tool_result = await asyncio.wait_for(
-                            self.registry.execute(decision.action, ctx), self._remaining()
+                            tools.execute(decision.action, ctx), self._remaining()
                         )
                         if is_read_file and tool_result.success:
                             self.file_cache.put(
@@ -779,24 +839,17 @@ class CustomAgentRunner:
             if decision.plan_update or state.total_steps >= 10:
                 new_phase = "planning"
             # If agent starts using code tools, skip to implementing
-            elif decision.action and (
-                decision.action.tool.startswith("code.")
-            ):
+            elif decision.action and (decision.action.tool.startswith("code.")):
                 new_phase = "implementing"
 
         elif state.phase == "planning":
             if (
-                decision.action
-                and (
-                    decision.action.tool.startswith("code.")
-                )
+                decision.action and (decision.action.tool.startswith("code."))
             ) or state.total_steps >= 15:
                 new_phase = "implementing"
 
         elif (
-            state.phase == "implementing"
-            and decision.action
-            and decision.action.tool == "test.run"
+            state.phase == "implementing" and decision.action and decision.action.tool == "test.run"
         ):
             new_phase = "verifying"
 
@@ -820,6 +873,7 @@ class CustomAgentRunner:
         """Build AgentRunResult from final state."""
         duration_ms = int((time.time() - start_time) * 1000)
         return AgentRunResult(
+            skill=self.skill_record.model_dump(mode="json") if self.skill_record else None,
             run_id=state.run_id,
             task_id=state.task.id,
             status="completed" if state.phase == "completed" else "failed",
@@ -895,7 +949,11 @@ class CustomAgentRunner:
         # Atomic authoritative state; failure prevents dispatch of another external action.
         directory = Path(self.sandbox.get_runs_dir(state.run_id))
         workspace = Path(self.sandbox.get_repo_path(state.run_id))
+        if self.skill_record is None:
+            return
         checkpoint = Checkpoint(
+            schema_version=2,
+            skill=self.skill_record,
             run_id=state.run_id,
             stage=stage,
             state=state,

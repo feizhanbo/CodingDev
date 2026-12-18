@@ -16,8 +16,19 @@ class ToolRegistry:
     """In-memory registry mapping tool names to :class:`Tool` instances."""
 
     def __init__(self) -> None:
+        self._allowed: frozenset[str] | None = None
         self._tools: dict[str, Tool] = {}
         self._aliases: dict[str, str] = {}
+
+    def scoped(self, names):
+        from copy import copy
+
+        view = copy(self)
+        view._allowed = frozenset(self.names).intersection(names)
+        return view
+
+    def permits(self, name):
+        return self._allowed is None or self.canonical_name(name) in self._allowed
 
     def register(self, tool: Tool) -> None:
         """Register a tool. Raises ``ValueError`` if the name is taken."""
@@ -43,6 +54,8 @@ class ToolRegistry:
         Returns a :class:`ToolResult` (never raises) so callers can treat
         every outcome uniformly.
         """
+        if not self.permits(action.tool):
+            return ToolResult(success=False, error="skill_tool_denied")
         tool = self.get(action.tool)
         if tool is None:
             return ToolResult(
@@ -82,9 +95,10 @@ class ToolRegistry:
                 "input_schema": tool.input_model.model_json_schema(),
             }
             for tool in self._tools.values()
+            if self.permits(tool.name)
         ]
 
     @property
     def names(self) -> list[str]:
         """Names of all registered tools."""
-        return list(self._tools)
+        return [name for name in self._tools if self.permits(name)]

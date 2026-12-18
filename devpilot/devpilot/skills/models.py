@@ -45,3 +45,62 @@ class SkillDocument:
     meta: SkillMeta
     sections: tuple[tuple[str, str], ...]
     digest: str
+
+
+class SkillOptions(Frozen):
+    mode: Literal["off", "manual", "auto"] = "off"
+    name: str | None = Field(default=None, max_length=64, pattern=r"^[a-z][a-z0-9-]*$")
+
+    @model_validator(mode="after")
+    def validate_mode(self):
+        if (self.mode == "manual") != bool(self.name):
+            raise ValueError("Only manual mode requires a skill name")
+        return self
+
+
+class Selection(Frozen):
+    name: str | None = None
+    reason: str
+    score: int = 0
+
+
+class SkillBinding(Frozen):
+    options: SkillOptions
+    selection: Selection
+    source: str = "builtin"
+    schema_version: Literal[1] = 1
+    selector_version: Literal[1] = 1
+    policy_version: Literal[1] = 1
+    version: str | None = None
+    content_sha256: str | None = None
+    catalog_sha256: str | None = None
+    effective_tools: tuple[str, ...]
+    max_chars: int
+
+    @property
+    def binding_sha256(self):
+        from .registry import digest
+
+        return digest(self.model_dump(exclude={"catalog_sha256"}))
+
+
+class SkillRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    binding: SkillBinding
+    binding_sha256: str
+    injections: int = Field(default=0, ge=0)
+    characters: int = Field(default=0, ge=0)
+    denials: int = Field(default=0, ge=0)
+    reductions: int = Field(default=0, ge=0)
+
+
+@dataclass(frozen=True)
+class SkillSession:
+    binding: SkillBinding
+    document: SkillDocument | None
+
+
+@dataclass(frozen=True)
+class SkillBlock:
+    text: str
+    reduced: bool

@@ -27,6 +27,12 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
     )
 
+    skill_mode: str = "off"
+    skill_name: str | None = None
+    skill_max_chars: int = Field(default=2400, ge=0, le=32768)
+    skills_enabled: bool = True
+    skill_operator_tools: tuple[str, ...] | None = None
+
     model: str = "gpt-4o"
     api_key: str = Field(default="", repr=False)
     base_url: str | None = None

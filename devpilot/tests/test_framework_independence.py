@@ -1,17 +1,4 @@
-"""Framework independence tests.
-
-Verify that business layers (domain, tools, verification, evals) don't
-depend on the custom runtime implementation (``devpilot.runtime.custom``).
-
-Audit findings:
-  - domain/   -- no runtime imports (independent)
-  - tools/    -- no runtime imports (independent)
-  - workspace/ -- no runtime imports (independent)
-  - verification/ -- imports ``RuntimeConfig`` from ``devpilot.runtime.base``
-    (abstract interface, acceptable); does NOT import ``runtime.custom``
-  - evals/    -- imports ``CustomAgentRunner`` from
-    ``devpilot.runtime.custom.runner`` (known coupling, xfail)
-"""
+"""Domain, tools and evaluation must not depend on a concrete graph runner."""
 
 from __future__ import annotations
 
@@ -101,27 +88,7 @@ class TestWorkspaceIndependence:
         )
 
 
-class TestVerifierIndependence:
-    """Verifier must not depend on the custom runtime implementation.
-
-    The verifier may use ``devpilot.runtime.base`` (abstract config) but
-    must not import ``devpilot.runtime.custom`` (the implementation).
-    """
-
-    def test_verifier_no_custom_runtime(self) -> None:
-        runtime_mods = _import_and_check_runtime("from devpilot.verification import TaskVerifier")
-        custom_mods = {m for m in runtime_mods if "custom" in m}
-        assert not custom_mods, f"Verifier depends on custom runtime: {custom_mods}"
-
-
-class TestEvalRunnerIndependence:
-    """Eval runner currently depends on the custom runtime.
-
-    The former coupling was: ``evals/runner.py`` directly imports
-    ``CustomAgentRunner`` from ``devpilot.runtime.custom.runner``.
-    """
-
-    def test_eval_runner_no_custom_runtime(self) -> None:
-        runtime_mods = _import_and_check_runtime("from devpilot.evals.runner import EvalRunner")
-        custom_mods = {m for m in runtime_mods if "custom" in m}
-        assert not custom_mods, f"Eval runner depends on custom runtime: {custom_mods}"
+@pytest.mark.parametrize("module", ["devpilot.verification", "devpilot.evals.runner"])
+def test_no_concrete_engine_dependency(module):
+    modules = _import_and_check_runtime(f"import {module}")
+    assert "devpilot.runtime.langgraph.runner" not in modules

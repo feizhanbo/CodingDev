@@ -33,7 +33,7 @@ async def test_graph_smoke_contract(tmp_path, monkeypatch, fail_terminal_write):
     monkeypatch.setattr(QuotaSqliteSaver, "aput", checked_put)
     runtime = create_runtime(fake=True, on_event=lambda event, _: events.append(event),
                              settings=Settings(
-        _env_file=None, runtime="langgraph", workspace_root=str(tmp_path / "ws"),
+        _env_file=None, workspace_root=str(tmp_path / "ws"),
         runs_root=str(tmp_path / "runs"),
     ))
     outcome = await runtime.execute(RunRequest(DevelopmentTask(
@@ -72,22 +72,16 @@ async def test_graph_smoke_contract(tmp_path, monkeypatch, fail_terminal_write):
 
 
 @pytest.mark.parametrize("limit", ["max_steps", "max_llm_requests"])
-async def test_graph_budget_verdict_matches_custom(tmp_path, limit):
-    results = []
-    for backend in ("custom", "langgraph"):
-        runtime = create_runtime(fake=True, settings=Settings(
-            _env_file=None, runtime=backend, **{limit: 1},
-            workspace_root=str(tmp_path / backend / "ws"),
-            runs_root=str(tmp_path / backend / "runs"),
-        ))
-        outcome = await runtime.execute(RunRequest(DevelopmentTask(
-            id="LIMIT", title="Fix addition", description="Fix addition",
-            acceptance_criteria=["Addition is correct", "Add tests"],
-        )))
-        result = outcome.result
-        assert result.status == "failed"
-        results.append((
-            result.total_steps, result.error, result.termination_reason,
-            result.budget["llm_requests"], [o.name for o in result.observations],
-        ))
-    assert results[0] == results[1]
+async def test_graph_budget_verdict_is_enforced(tmp_path, limit):
+    runtime = create_runtime(fake=True, settings=Settings(
+        _env_file=None, **{limit: 1},
+        workspace_root=str(tmp_path / "ws"),
+        runs_root=str(tmp_path / "runs"),
+    ))
+    outcome = await runtime.execute(RunRequest(DevelopmentTask(
+        id="LIMIT", title="Fix addition", description="Fix addition",
+        acceptance_criteria=["Addition is correct", "Add tests"],
+    )))
+    result = outcome.result
+    assert result.status == "failed"
+    assert result.budget["llm_requests"] <= 1

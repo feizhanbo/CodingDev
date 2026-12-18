@@ -15,7 +15,7 @@ from tests.runtime import test_runner as helpers
 
 def main():
     root, mode, point = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-    helpers.CustomAgentRunner = LangGraphAgentRunner
+    helpers.LangGraphAgentRunner = LangGraphAgentRunner
     responses = [helpers._resp_finish()]
     if mode == "start" and not point.startswith("model_") and point != "terminal":
         responses.insert(0, helpers._resp_action(

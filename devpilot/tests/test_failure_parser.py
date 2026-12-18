@@ -7,9 +7,9 @@ from pathlib import Path
 from devpilot.domain.state import DevPilotState, Observation
 from devpilot.domain.task import DevelopmentTask
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.context import ContextBuilder
-from devpilot.runtime.custom.runner import CustomAgentRunner
-from devpilot.runtime.custom.state_manager import StateManager
+from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
+from devpilot.runtime.shared.context import ContextBuilder
+from devpilot.runtime.shared.state_manager import StateManager
 from devpilot.tools.context import ToolResult
 from devpilot.tools.test.failure_parser import parse_test_failures
 
@@ -159,7 +159,7 @@ class TestParseTestFailures:
                 "log_file": str(log),
             },
         )
-        CustomAgentRunner._enrich_test_failure(tool_result)
+        LangGraphAgentRunner._enrich_test_failure(tool_result)
         data = tool_result.data
         assert data is not None
         # Existing keys are untouched.
@@ -190,7 +190,7 @@ class TestRunnerIntegration:
             },
         )
         # Runner enriches the result before the observation is recorded.
-        CustomAgentRunner._enrich_test_failure(tool_result)
+        LangGraphAgentRunner._enrich_test_failure(tool_result)
 
         # State manager turns the (now enriched) result into an observation.
         state = DevPilotState(

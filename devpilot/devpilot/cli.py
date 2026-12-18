@@ -29,11 +29,6 @@ class LLMBackend(StrEnum):
     langchain = "langchain"
 
 
-class RuntimeBackend(StrEnum):
-    custom = "custom"
-    langgraph = "langgraph"
-
-
 @app.callback()
 def _callback() -> None:
     """DevPilot - AI Development Task Agent."""
@@ -165,7 +160,6 @@ def run(
     test_python: str | None = typer.Option(None, help="Target pytest Python interpreter"),
     env_file: str = typer.Option(".env", help="Configuration dotenv file"),
     llm_backend: Annotated[LLMBackend | None, typer.Option(help="Model adapter backend")] = None,
-    runtime: Annotated[RuntimeBackend | None, typer.Option(help="Execution runtime")] = None,
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
 ) -> None:
     """Run DevPilot on a development issue."""
@@ -175,8 +169,6 @@ def run(
 
     # 2. Initialize components
     overrides = {"test_python": test_python} if test_python else {}
-    if runtime is not None:
-        overrides["runtime"] = runtime.value
     if llm_backend is not None:
         overrides["llm_backend"] = llm_backend.value
     settings = Settings(_env_file=env_file, **overrides)
@@ -412,15 +404,12 @@ def eval(
     env_file: str = typer.Option(".env", help="Configuration dotenv file"),
     issues_dir: str | None = typer.Option(None, help="Override packaged issue directory"),
     llm_backend: Annotated[LLMBackend | None, typer.Option(help="Model adapter backend")] = None,
-    runtime: Annotated[RuntimeBackend | None, typer.Option(help="Execution runtime")] = None,
     hidden_tests_dir: str | None = typer.Option(None, help="Override hidden test directory"),
 ) -> None:
     """Run evaluation on issues."""
     from devpilot.evals.runner import EvalRunner
 
     overrides = {"test_python": test_python} if test_python else {}
-    if runtime is not None:
-        overrides["runtime"] = runtime.value
     if llm_backend is not None:
         overrides["llm_backend"] = llm_backend.value
     settings = Settings(_env_file=env_file, **overrides)

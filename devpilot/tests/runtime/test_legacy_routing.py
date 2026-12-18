@@ -1,11 +1,10 @@
-"""Unversioned custom routing must survive a change to application defaults."""
+"""Unidentified checkpoints are read-only."""
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
-from devpilot.application.runtime import CustomRuntime
+from devpilot.application.runtime import ApplicationRuntime
 from devpilot.domain.task import DevelopmentTask
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.runtime.shared.recovery import Checkpoint
@@ -31,33 +30,14 @@ def legacy(tmp_path):
     return directory
 
 
-async def test_old_custom_checkpoint_ignores_new_defaults(legacy):
-    captured = []
-
-    async def resume(identifier):
-        return identifier
-
-    def factory(**options):
-        captured.append(options)
-        return SimpleNamespace(resume_outcome=resume)
-
-    settings = Settings(_env_file=None, runs_root=str(legacy.parent),
-                        runtime="langgraph", llm_backend="langchain")
-    runtime = CustomRuntime(factory=factory, settings=settings)
-    assert await runtime.resume(legacy.name) == legacy.name
-    assert captured[0]["settings"].runtime == "custom"
-    assert captured[0]["settings"].llm_backend == "openai"
-    assert settings.runtime == "langgraph"
-
-
 async def test_unmanifested_graph_is_not_guessed_from_defaults(legacy):
     (legacy / "graph.sqlite").write_bytes(b"unidentified graph")
 
     def forbidden(**options):
         raise AssertionError("Ambiguous graph must be refused before building a model")
 
-    runtime = CustomRuntime(factory=forbidden, settings=Settings(
-        _env_file=None, runs_root=str(legacy.parent), runtime="custom",
+    runtime = ApplicationRuntime(factory=forbidden, settings=Settings(
+        _env_file=None, runs_root=str(legacy.parent),
     ))
     with pytest.raises(ValueError, match="manifest"):
         await runtime.resume(legacy.name)

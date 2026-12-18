@@ -7,7 +7,7 @@
 DevPilot 是一个面向企业软件研发流程的**任务执行型 AI Agent**。它接收一个研发 Issue，主动分析目标代码仓库，形成实施计划，调用受控工具完成代码修改和测试，基于测试结果进行自我修复，最终输出可审查的 Git Diff 与交付报告。
 
 > **项目定位**：学习型企业研发 Agent / Agent Engineering 实验平台  
-> **技术路线**：LangGraph / LangChain 渐进迁移，保留 Custom Runtime 兼容入口<br>
+> **技术路线**：LangGraph 编排、LangChain 模型适配、SQLite 持久化<br>
 > **V1 运行模式**：单 Agent + 本地 Sandbox + Mock 后端仓库（ShopFlow）+ Deterministic Verifier
 
 ---
@@ -16,19 +16,19 @@ DevPilot 是一个面向企业软件研发流程的**任务执行型 AI Agent**�
 
 DevPilot 不把"生成代码"作为唯一能力，而把**完整研发闭环**作为业务对象，重点实践 Agent Loop、Tool Calling、State、Context Engineering、Planning、Self-correction、Sandbox、Guardrails、Verifier 与 Evaluation。
 
-V1 的目标不是尽快调用一个现成 Agent 框架，而是**亲自暴露 Agent Runtime、Tool、State、Context、Verifier、Sandbox、Eval 的真实工程边界**——这样未来引入 LangGraph / OpenAI Agents SDK 时，能真正理解框架到底解决了什么，而不是只会调用 `create_agent()` / `graph.invoke()`。
+本分支使用 LangGraph 调度研发流程，工具、预算、上下文、验证与评估由 DevPilot 实现。
 
 ---
 
 ## 核心特性
 
 - ✅ **完整研发闭环**：Issue → Explore → Plan → Edit → Test → Repair → Verify → Report
-- ✅ **双运行时**：可显式选择 Custom 或 LangGraph 编排，共用业务执行与守卫；模型可选择 OpenAI 或 LangChain 适配器
+- ✅ **LangGraph 编排**：StateGraph 负责节点和条件路由，模型层默认 LangChain，也支持直接使用 OpenAI SDK。
 - ✅ **受控 Tool System**：8 个核心工具（repo / code / test / git），无任意 shell，路径越界/forbidden 文件全程拦截
 - ✅ **隔离 Sandbox**：每次运行从 baseline 仓库创建干净 workspace，不污染宿主环境
 - ✅ **Deterministic Verifier**：完成状态由测试 + 策略检查驱动，不信任 LLM 自我声明
 - ✅ **多 LLM 兼容**：支持 OpenAI / DeepSeek / 阿里百炼 GLM 系列等 OpenAI 兼容 API
-- ✅ **鲁棒补丁应用**：`git apply` → `patch` 命令 → 纯 Python difflib 模糊匹配三级后备
+- ✅ **补丁应用**：git apply 先检查再应用，可依次尝试零上下文与忽略空白差异。
 - ✅ **可观测 Trace**：每次 Tool Call / Observation / State 变化落盘 JSONL，可回放
 - ✅ **Eval Benchmark**：8 个标准 Issue（Feature / Bug / Performance 多类型）+ Hidden Tests 防针对性 hard-code
 
@@ -72,10 +72,10 @@ Git Diff + Delivery Report
 
 ## 快速开始
 
-当前默认使用 `langgraph` / `langchain`，保留 `custom` / `openai` 显式回退。
-使用方式、恢复兼容和回退规则见
-[迁移使用说明](docs/refactor-langgraph-langchain-langfuse-2026-10-29/runtime-usage.md)，
-完整任务与证据见
+本分支只运行 LangGraph。请移除旧环境中的 DEVPILOT_RUNTIME 和命令行 --runtime 选项。模型选择独立配置。
+旧 Custom 任务仅供 inspect 和 diff 查看。恢复需要原始 LangGraph manifest、SQLite 存档以及匹配的代码、依赖、解释器与配置。
+升级前先结束正在执行的任务。无法恢复时请用原版本和原环境处理，勿覆盖旧目录。以下文档仅记录历史迁移。
+
 [重构开发计划](docs/refactor-langgraph-langchain-langfuse-2026-10-29/development-plan-2026-11-03.md)。
 
 ### 前置依赖
@@ -190,7 +190,7 @@ uv run python -m devpilot.cli diff <run-id>      # 查看 Agent 产出的 diff
 | `repo.list_files` | path, depth | 文件/目录列表 | pathlib |
 | `repo.search_code` | query, path, glob | 匹配文件与行 | ripgrep + Python fallback |
 | `repo.read_file` | path, start_line, end_line | 带行号文本 | pathlib（上限 500 行） |
-| `code.apply_patch` | unified diff | 修改结果/失败原因 | git apply → patch → Python difflib 三级后备 |
+| `code.apply_patch` | unified diff | 修改结果/失败原因 | git apply 预检查和应用 |
 | `code.create_file` | path, content | 创建结果 | pathlib，受 Sandbox 限制 |
 | `test.run` | target, args | stdout/stderr/exit_code/summary | pytest 子进程（带超时） |
 | `git.diff` | path? | unified diff | git diff |
@@ -242,7 +242,8 @@ devpilot/
 │   ├── agents/                  # DeveloperAgent
 │   ├── runtime/
 │   │   ├── base.py              # RuntimeConfig
-│   │   └── custom/             # 自研 Runtime（runner / loop_guard / context / state_manager）
+│   │   ├── langgraph/          # 图节点、持久化和恢复
+│   │   └── shared/             # 上下文、预算、生命周期与业务步骤
 │   ├── tools/                   # 8 工具 + Registry + PathGuard
 │   ├── workspace/              # SandboxWorkspace
 │   ├── verification/           # TaskVerifier
@@ -295,7 +296,7 @@ DEVPILOT_MAX_TEST_RETRIES=5        # 最大测试修复重试
 DEVPILOT_MAX_MODIFIED_FILES=10     # 最大修改文件数
 DEVPILOT_MAX_PATCH_FAILURES=3      # 最大 patch 失败次数
 DEVPILOT_TEST_TIMEOUT_SECONDS=120  # 单次测试超时
-DEVPILOT_NETWORK_ACCESS=false      # 网络访问（默认关闭）
+DEVPILOT_NETWORK_ACCESS=false      # 保留配置，未实施进程断网
 DEVPILOT_WORKSPACE_ROOT=./workspaces
 DEVPILOT_RUNS_ROOT=./runs
 DEVPILOT_BASE_REPO=../shopflow-order-service
@@ -305,11 +306,11 @@ DEVPILOT_BASE_REPO=../shopflow-order-service
 
 ## 已知限制（V1）
 
-- 使用自研 Custom Runtime（尚未接入 LangGraph / OpenAI Agents SDK）
+- 运行时仅支持 LangGraph，旧 Custom 任务不能恢复。
 - 不自动 Git commit / push（保留人工确认边界）
 - 无 GitHub / Jira Issue API（采用 YAML/Markdown Task Adapter）
 - 无 Multi-Agent（先验证单 Agent 职责边界）
-- 无网络访问（保证 Eval 可重复、安全）
+- 本地工作区不提供进程级网络隔离，仅运行可信项目。
 - 无生产部署（V1 目标是本地实验与工程基线）
 - 无长期记忆（只做 Run State，不引入向量库）
 - 无 Web UI（CLI only）
@@ -325,7 +326,7 @@ V1.2  Eval dashboard + regression benchmark
 V2    GitHub Issue → Branch → PR + Human approval
 V3    Project knowledge / RAG / Engineering memory
 V4    Review Agent
-V5    Framework Runtime（LangGraph）+ durable state
+V5    LangGraph 与持久化（已实现）
 V6    Multi-Agent R&D Supervisor
 V7    Logs / Metrics / Incident / SRE Agent
 ```

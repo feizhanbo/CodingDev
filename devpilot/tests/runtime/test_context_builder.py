@@ -6,7 +6,7 @@ from devpilot.domain.state import DevPilotState, Observation
 from devpilot.domain.task import DevelopmentTask
 from devpilot.llm.base import LLMMessage
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.context import ContextBuilder
+from devpilot.runtime.shared.context import ContextBuilder
 from devpilot.tools.registry import ToolRegistry
 
 

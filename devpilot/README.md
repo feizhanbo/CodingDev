@@ -8,12 +8,10 @@ DevPilot is an AI agent system that receives a development issue, explores the t
 
 V1 Mode: Single Agent + Local Sandbox + Mock Backend (ShopFlow) + Deterministic Verifier
 
-Custom and LangGraph orchestration share the execution services. OpenAI and
-LangChain model adapters are selectable independently. Defaults are
-`langgraph` / `langchain`; explicit `custom` / `openai` remains available. See the
-[migration usage guide](../docs/refactor-langgraph-langchain-langfuse-2026-10-29/runtime-usage.md)
-for explicit backend selection, resume compatibility and rollback. Langfuse is
-deferred to a separate phase.
+LangGraph is the only orchestrator. LangChain is the default model adapter.
+OpenAI SDK and Fake clients remain available. Remove old runtime flags.
+Custom runs are read-only. Resume requires the original graph manifest, SQLite
+state and matching source, configuration, interpreter and dependency versions.
 
 ## Quick Start
 
@@ -76,7 +74,7 @@ uv run python -m devpilot.cli diff <run-id>
 DevPilot CLI
     │
     ▼
-Agent Runtime (Custom)
+Agent Runtime (LangGraph)
   Loop │ State Manager │ Context Builder │ Guardrails
     │
     ▼
@@ -154,7 +152,7 @@ See `.env.example` for all configuration options.
 
 ## Known Limitations
 
-- V1 uses Custom Runtime (not LangGraph/OpenAI Agents SDK)
+- LangGraph runs only
 - No Git commit/push (manual review required)
 - No GitHub/Jira integration
 - No Multi-Agent

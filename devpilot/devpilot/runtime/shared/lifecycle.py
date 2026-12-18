@@ -1,4 +1,4 @@
-"""Custom runtime runner."""
+"""Per-run services, execution budgets and publication lifecycle."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from devpilot.processes import run_sync
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.runtime.budget import RunBudget
 from devpilot.runtime.contracts import RunOutcome
-from devpilot.runtime.manifest import manifest_for, validate_manifest
+from devpilot.runtime.manifest import manifest_for
 from devpilot.runtime.shared.context import ContextBuilder
 from devpilot.runtime.shared.loop_guard import (
     GuardrailViolation,
@@ -35,7 +35,6 @@ from devpilot.runtime.shared.recovery import (
     recovery_inventory,
     restore_fields,
     runtime_identity,
-    validate_run_id,
 )
 from devpilot.runtime.shared.services import (
     AcceptanceService,
@@ -60,7 +59,7 @@ from devpilot.workspace.sandbox import SandboxWorkspace
 class RuntimeLifecycle(ExecutionSteps):
     """Orchestrates the agent loop: context -> decision -> tool -> guard."""
 
-    runtime_kind = "custom"
+    runtime_kind = "langgraph"
 
     def __init__(
         self,
@@ -211,53 +210,7 @@ class RuntimeLifecycle(ExecutionSteps):
             return await self._run_exclusive(task, run_id)
 
     async def resume(self, run_id: str) -> AgentRunResult:
-        """Resume a compatible interrupted model/ready stage, without resetting budgets."""
-        validate_run_id(run_id)
-        directory = Path(self.sandbox.get_runs_dir(run_id))
-        workspace = Path(self.sandbox.get_repo_path(run_id))
-        if (
-            directory.resolve() != directory
-            or directory.resolve().parent != self.sandbox.runs_root
-            or not directory.is_dir()
-        ):
-            raise ValueError("Run directory missing or outside runs root")
-        if workspace.resolve() != workspace or workspace.parent.is_symlink():
-            raise ValueError("Linked workspace cannot be resumed")
-        with RunLock(directory / ".run.lock"):
-            validate_manifest(self, run_id)
-            if (directory / "failure.json").exists():
-                raise ValueError(
-                    "Persistence failure marked this run nonrecoverable; inspect manually"
-                )
-            checkpoint = Checkpoint.model_validate_json(
-                (directory / "checkpoint.json").read_text(encoding="utf-8")
-            )
-            if checkpoint.schema_version != 2 or checkpoint.budget_semantics != "whole_task_v2":
-                raise ValueError("Checkpoint version incompatible; inspect only, resume refused")
-            if checkpoint.runtime_kind != self.runtime_kind:
-                raise ValueError("Checkpoint belongs to a different runtime; resume refused")
-            if checkpoint.run_id != run_id or checkpoint.state.run_id != run_id:
-                raise ValueError("Checkpoint run ID mismatch")
-            if checkpoint.stage not in {"ready", "llm_inflight"}:
-                raise ValueError(
-                    "Cannot resume terminal or in-flight tool/verifier; inspect manually"
-                )
-            if (directory / "result.json").exists() or checkpoint.state.phase in {
-                "completed",
-                "failed",
-            }:
-                raise ValueError("Terminal runs cannot be resumed")
-            if checkpoint.purpose != "ordinary":
-                raise ValueError("Evaluation runs require a fresh evaluation, not ordinary resume")
-            if checkpoint.runtime != asdict(self.config) or checkpoint.identity != runtime_identity(
-                self
-            ):
-                raise ValueError("Runtime/config/provider changed; resume refused")
-            if recovery_inventory(workspace) != checkpoint.workspace:
-                raise ValueError("Workspace changed since checkpoint")
-            if recovery_inventory(directory / "trusted") != checkpoint.trusted:
-                raise ValueError("Trusted evidence changed since checkpoint")
-            return await self._run_exclusive(checkpoint.state.task, run_id, checkpoint)
+        raise NotImplementedError
 
     async def _run_exclusive(self, task, run_id, recovery=None):
         if getattr(self, "_executing", False):

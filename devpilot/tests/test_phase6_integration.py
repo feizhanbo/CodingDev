@@ -11,10 +11,10 @@ from devpilot.domain.task import DevelopmentTask
 from devpilot.llm.base import LLMResponse
 from devpilot.llm.fake import FakeLLMClient
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.context import ContextBuilder
-from devpilot.runtime.custom.loop_guard import LoopGuard
-from devpilot.runtime.custom.runner import CustomAgentRunner
-from devpilot.runtime.custom.state_manager import StateManager
+from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
+from devpilot.runtime.shared.context import ContextBuilder
+from devpilot.runtime.shared.loop_guard import LoopGuard
+from devpilot.runtime.shared.state_manager import StateManager
 from devpilot.tools import ToolRegistry
 from devpilot.tools.code import ApplyPatch, CreateFile
 from devpilot.tools.git import GitDiff, GitStatus
@@ -72,7 +72,7 @@ def _make_runner(
     config: RuntimeConfig,
     baseline: Path,
     tmp_path: Path,
-) -> CustomAgentRunner:
+) -> LangGraphAgentRunner:
     client = FakeLLMClient(responses)
     registry = _full_registry()
     agent = DeveloperAgent(client, registry)
@@ -87,7 +87,7 @@ def _make_runner(
     verifier = TaskVerifier(config)
     trace_writer = TraceWriter(str(tmp_path / "runs"))
     metrics = MetricsCollector()
-    return CustomAgentRunner(
+    return LangGraphAgentRunner(
         agent=agent,
         registry=registry,
         sandbox=sandbox,
@@ -360,7 +360,7 @@ class TestPhase6FullIntegration:
         metrics = MetricsCollector()
         import pytest
         with pytest.raises(ValueError, match="verifier is required"):
-            CustomAgentRunner(
+            LangGraphAgentRunner(
                 agent=agent, registry=registry, sandbox=sandbox,
                 state_manager=state_manager, context_builder=context_builder,
                 loop_guard=loop_guard, config=config, verifier=None,

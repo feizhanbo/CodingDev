@@ -1,7 +1,7 @@
 """The latest real outcome must drive model feedback."""
 from devpilot.domain.state import DevPilotState, Observation
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.context import ContextBuilder
+from devpilot.runtime.shared.context import ContextBuilder
 from devpilot.tools.registry import ToolRegistry
 from tests.runtime.test_runner import _make_task
 

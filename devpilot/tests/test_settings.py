@@ -14,7 +14,7 @@ from devpilot.domain.decision import AgentDecision, ToolAction
 from devpilot.domain.state import DevPilotState
 from devpilot.domain.task import DevelopmentTask
 from devpilot.evals.runner import EvalRunner
-from devpilot.runtime.custom.loop_guard import GuardrailViolation, LoopGuard
+from devpilot.runtime.shared.loop_guard import GuardrailViolation, LoopGuard
 from devpilot.settings import Settings
 from devpilot.tools.context import ToolContext, ToolResult
 from devpilot.tools.test.run_tests import RunTests

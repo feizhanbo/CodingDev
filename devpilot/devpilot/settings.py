@@ -30,7 +30,6 @@ class Settings(BaseSettings):
 
     model: str = "gpt-4o"
     llm_backend: Literal["openai", "langchain"] = "langchain"
-    runtime: Literal["custom", "langgraph"] = "langgraph"
     api_key: str = Field(default="", repr=False)
     base_url: str | None = None
     max_tokens: int = Field(default=4096, gt=0)

@@ -9,7 +9,7 @@ from devpilot.domain.result import AgentRunResult
 from devpilot.runtime.contracts import RunOutcome
 
 
-def test_default_and_explicit_fallback_build_expected_engines(monkeypatch):
+def test_graph_supports_default_and_explicit_model_clients(monkeypatch):
     from devpilot.application.bootstrap import initialize_components
     from devpilot.llm.fake import FakeLLMClient
     from devpilot.llm.langchain import LangChainLLMClient
@@ -22,9 +22,9 @@ def test_default_and_explicit_fallback_build_expected_engines(monkeypatch):
     runner = initialize_components(settings=settings)
     assert runner.runtime_kind == "langgraph"
     assert isinstance(runner.agent.llm_client, LangChainLLMClient)
-    fallback = settings.model_copy(update={"runtime": "custom", "llm_backend": "openai"})
+    fallback = settings.model_copy(update={"llm_backend": "openai"})
     runner = initialize_components(settings=fallback)
-    assert runner.runtime_kind == "custom"
+    assert runner.runtime_kind == "langgraph"
     assert isinstance(runner.agent.llm_client, OpenAIClient)
     runner = initialize_components(settings=settings, fake=True)
     assert runner.runtime_kind == "langgraph"

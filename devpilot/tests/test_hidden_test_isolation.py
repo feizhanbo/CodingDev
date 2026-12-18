@@ -17,7 +17,7 @@ import pytest
 from devpilot.domain.state import DevPilotState, Observation
 from devpilot.domain.task import DevelopmentTask
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.context import ContextBuilder
+from devpilot.runtime.shared.context import ContextBuilder
 from devpilot.tools.context import ToolContext
 from devpilot.tools.path_guard import PathGuard
 from devpilot.tools.repo import ListFiles, ReadFile, SearchCode

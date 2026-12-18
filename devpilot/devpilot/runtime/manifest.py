@@ -6,7 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
-from devpilot.runtime.shared.recovery import Checkpoint, validate_run_id
+from devpilot.runtime.shared.recovery import validate_run_id
 
 
 class RunManifest(BaseModel):
@@ -54,27 +54,5 @@ def read_manifest(runs_root, run_id):
 
 def validate_manifest(runner, run_id):
     recorded = read_manifest(runner.sandbox.runs_root, run_id)
-    if recorded is not None and recorded != manifest_for(runner, run_id):
+    if recorded is None or recorded != manifest_for(runner, run_id):
         raise ValueError("Run engine, model adapter or dependency versions changed")
-
-
-def read_legacy_checkpoint(runs_root, run_id):
-    """Only validated pre-manifest custom checkpoints get the historical defaults."""
-    validate_run_id(run_id)
-    directory = Path(runs_root).resolve() / run_id
-    path = directory / "checkpoint.json"
-    if directory.resolve() != directory or path.resolve() != path:
-        raise ValueError("Linked legacy checkpoint refused")
-    graph = directory / "graph.sqlite"
-    if graph.exists() or graph.is_symlink():
-        raise ValueError("Graph checkpoint requires its original run manifest")
-    if not path.exists():
-        return None
-    checkpoint = Checkpoint.model_validate_json(path.read_text(encoding="utf-8"))
-    if checkpoint.runtime_kind != "custom":
-        raise ValueError("Graph checkpoint requires its original run manifest")
-    if checkpoint.run_id != run_id or checkpoint.state.run_id != run_id:
-        raise ValueError("Legacy checkpoint identity mismatch")
-    if checkpoint.schema_version != 2 or checkpoint.budget_semantics != "whole_task_v2":
-        raise ValueError("Legacy checkpoint version incompatible; inspect only")
-    return checkpoint

@@ -20,7 +20,7 @@ class Interrupted(BaseException):
 
 @pytest.fixture
 def make_runner(tmp_path, monkeypatch):
-    monkeypatch.setattr(helpers, "CustomAgentRunner", LangGraphAgentRunner)
+    monkeypatch.setattr(helpers, "LangGraphAgentRunner", LangGraphAgentRunner)
     baseline = tmp_path / "baseline"
     helpers._setup_baseline(baseline)
 
@@ -98,7 +98,7 @@ from pathlib import Path
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
 from tests.runtime import test_runner as helpers
-helpers.CustomAgentRunner = LangGraphAgentRunner
+helpers.LangGraphAgentRunner = LangGraphAgentRunner
 root = Path(sys.argv[1])
 runner = helpers._make_runner([], RuntimeConfig(), root / 'baseline', root)
 result = asyncio.run(runner.resume(sys.argv[2]))

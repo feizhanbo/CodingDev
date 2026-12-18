@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from devpilot.runtime.contracts import RunOutcome, RunRequest
-from devpilot.runtime.manifest import read_legacy_checkpoint, read_manifest
+from devpilot.runtime.manifest import read_manifest
 from devpilot.workspace.sandbox import SandboxWorkspace
 
 
@@ -27,28 +27,14 @@ class ApplicationRuntime:
 
         settings = self.options.get("settings") or Settings()
         manifest = read_manifest(settings.runs_root, run_id)
-        overrides = {}
-        if manifest is not None:
-            if manifest.llm_backend == "custom" and self.factory is None:
-                raise ValueError("Custom model adapter requires its original runtime factory")
-            update = {"runtime": manifest.runtime}
-            if manifest.llm_backend in {"openai", "langchain"}:
-                update["llm_backend"] = manifest.llm_backend
-            overrides = {"settings": settings.model_copy(update=update),
-                         "fake": manifest.llm_backend == "fake"}
-        elif read_legacy_checkpoint(settings.runs_root, run_id) is not None:
-            # Before manifests existed the shipped runtime was custom/OpenAI.
-            # Original identity, provider and budget checks still run under its lock.
-            overrides = {"settings": settings.model_copy(update={
-                "runtime": "custom", "llm_backend": "openai",
-            })}
-        runner = self._build(**overrides)
+        if manifest is None or manifest.runtime != "langgraph":
+            raise ValueError("LangGraph manifest required for resume; inspect only")
+        if manifest.llm_backend == "custom" and self.factory is None:
+            raise ValueError("Custom model adapter requires its original runtime factory")
+        if manifest.llm_backend in {"openai", "langchain"}:
+            settings = settings.model_copy(update={"llm_backend": manifest.llm_backend})
+        runner = self._build(settings=settings, fake=manifest.llm_backend == "fake")
         return await runner.resume_outcome(run_id)
-
-
-# Preserve imports from the custom-first release while both engines share this
-# application boundary. Engine selection remains in bootstrap and the manifest.
-CustomRuntime = ApplicationRuntime
 
 
 def artifact_store(outcome, settings, config):

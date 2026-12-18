@@ -256,7 +256,7 @@ class TestV1DefinitionOfDone:
         assert self_corr_test.is_file()
 
         # Verify the guardrail classes exist
-        from devpilot.runtime.custom.loop_guard import (
+        from devpilot.runtime.shared.loop_guard import (
             DuplicateActionDetected,
             GuardrailViolation,
             LoopGuard,

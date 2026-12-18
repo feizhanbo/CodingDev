@@ -16,7 +16,7 @@ from devpilot.llm.fake import FakeLLMClient
 from devpilot.llm.openai import OpenAIClient
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.runtime.contracts import RunRequest
-from devpilot.runtime.custom.runner import CustomAgentRunner
+from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
 from devpilot.runtime.shared.context import ContextBuilder
 from devpilot.runtime.shared.lifecycle import RuntimeLifecycle
 from devpilot.runtime.shared.loop_guard import LoopGuard
@@ -196,12 +196,7 @@ def initialize_components(
     context_builder.trace_writer = trace_writer
     metrics = MetricsCollector()
 
-    runner_type = CustomAgentRunner
-    if settings.runtime == "langgraph":
-        from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
-
-        runner_type = LangGraphAgentRunner
-    runner = runner_type(
+    runner = LangGraphAgentRunner(
         agent=agent,
         registry=registry,
         sandbox=sandbox,

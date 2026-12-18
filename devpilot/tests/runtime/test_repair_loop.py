@@ -1,7 +1,7 @@
 """Tests for the Runtime Repair Loop.
 
 Covers the plan_update loop detection in :class:`LoopGuard` and the
-end-to-end repair flow in :class:`CustomAgentRunner`:
+end-to-end repair flow in :class:`LangGraphAgentRunner`:
 
 1. planning phase allows plan_update without guardrail feedback.
 2. consecutive plan_update-only decisions are detected and flagged.
@@ -29,13 +29,13 @@ from devpilot.domain.task import DevelopmentTask
 from devpilot.llm.base import LLMResponse
 from devpilot.llm.fake import FakeLLMClient
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.context import ContextBuilder
-from devpilot.runtime.custom.loop_guard import (
+from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
+from devpilot.runtime.shared.context import ContextBuilder
+from devpilot.runtime.shared.loop_guard import (
     DuplicateActionDetected,
     LoopGuard,
 )
-from devpilot.runtime.custom.runner import CustomAgentRunner
-from devpilot.runtime.custom.state_manager import StateManager
+from devpilot.runtime.shared.state_manager import StateManager
 from devpilot.tools import ToolRegistry
 from devpilot.tools.code import ApplyPatch, CreateFile
 from devpilot.tools.context import ToolContext, ToolResult
@@ -259,7 +259,7 @@ def _make_repair_runner(
     baseline: Path,
     tmp_path: Path,
     test_results: list[bool],
-) -> tuple[CustomAgentRunner, _SpyLoopGuard]:
+) -> tuple[LangGraphAgentRunner, _SpyLoopGuard]:
     client = FakeLLMClient(responses)
     registry = _MockToolRegistry(test_results)
     agent = DeveloperAgent(client, registry)
@@ -273,7 +273,7 @@ def _make_repair_runner(
     guard = _SpyLoopGuard(config)
     trace_writer = TraceWriter(str(tmp_path / "runs"))
     metrics = MetricsCollector()
-    runner = CustomAgentRunner(
+    runner = LangGraphAgentRunner(
         agent=agent,
         registry=registry,
         sandbox=sandbox,

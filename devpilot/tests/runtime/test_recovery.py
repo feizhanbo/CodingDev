@@ -24,7 +24,7 @@ class Interrupted(BaseException):
     """Simulate abrupt interpreter loss without the runner's terminal error handler."""
 
 
-async def interrupted_run(tmp_path, config=None, task=None):
+async def interrupted_run(tmp_path, config=None, task=None, purpose="ordinary"):
     base = tmp_path / "base"
     _setup_baseline(base)
     config = config or RuntimeConfig()
@@ -34,6 +34,7 @@ async def interrupted_run(tmp_path, config=None, task=None):
         base,
         tmp_path,
     )
+    runner.purpose = purpose
     decide = runner.agent.decide
 
     async def crash(messages):
@@ -67,7 +68,7 @@ async def test_resume_preserves_workspace_steps_budget_guard_and_unknown_usage(t
     assert len(runner.metrics.llm_requests) == 3
     assert runner.loop_guard._recent_tool_calls == before["guard"]["_recent_tool_calls"]
     assert json.loads(checkpoint.read_text(encoding="utf-8"))["stage"] == "terminal"
-    with pytest.raises(ValueError, match="terminal"):
+    with pytest.raises(ValueError, match="Terminal"):
         await runner.resume(run_id)
 
 
@@ -80,11 +81,10 @@ async def test_resume_request_limit_is_not_reset(tmp_path):
     assert runner.agent.llm_client.call_count == 0
 
 
-async def test_downtime_consumes_original_deadline(tmp_path):
-    base, config, run_id, checkpoint = await interrupted_run(tmp_path)
-    data = json.loads(checkpoint.read_text(encoding="utf-8"))
-    data["deadline_at"] = time.time() - 1
-    checkpoint.write_text(json.dumps(data))
+async def test_downtime_consumes_original_deadline(tmp_path, monkeypatch):
+    base, config, run_id, _ = await interrupted_run(tmp_path)
+    future = time.time() + config.max_run_seconds + 1
+    monkeypatch.setattr(time, "time", lambda: future)
     runner = _make_runner([_resp_finish()], config, base, tmp_path)
     result = await runner.resume(run_id)
     assert result.termination_reason == "max_run_seconds"
@@ -93,17 +93,15 @@ async def test_downtime_consumes_original_deadline(tmp_path):
 
 @pytest.mark.parametrize("changed", ["workspace", "trusted", "config", "evaluation"])
 async def test_resume_refuses_drift_or_evaluation(tmp_path, changed):
-    base, config, run_id, checkpoint = await interrupted_run(tmp_path)
+    base, config, run_id, checkpoint = await interrupted_run(
+        tmp_path, purpose="evaluation" if changed == "evaluation" else "ordinary"
+    )
     if changed == "workspace":
         (tmp_path / "workspaces" / run_id / "repo" / "app.py").write_text("x = 9")
     elif changed == "trusted":
         (checkpoint.parent / "trusted" / "baseline" / "app.py").write_text("x = 9")
     elif changed == "config":
         config.max_steps += 1
-    else:
-        data = json.loads(checkpoint.read_text(encoding="utf-8"))
-        data["purpose"] = "evaluation"
-        checkpoint.write_text(json.dumps(data))
     runner = _make_runner([_resp_finish()], config, base, tmp_path)
     with pytest.raises(ValueError):
         await runner.resume(run_id)
@@ -111,14 +109,11 @@ async def test_resume_refuses_drift_or_evaluation(tmp_path, changed):
     assert not (checkpoint.parent / "result.json").exists()
 
 
-@pytest.mark.parametrize("stage", ["tool_inflight", "verifier_inflight"])
-async def test_resume_never_replays_uncertain_side_effects(tmp_path, stage):
+async def test_resume_requires_graph_not_json_export(tmp_path):
     base, config, run_id, checkpoint = await interrupted_run(tmp_path)
-    data = json.loads(checkpoint.read_text(encoding="utf-8"))
-    data["stage"] = stage
-    checkpoint.write_text(json.dumps(data))
+    (checkpoint.parent / "graph.sqlite").rename(checkpoint.parent / "missing.sqlite")
     runner = _make_runner([_resp_finish()], config, base, tmp_path)
-    with pytest.raises(ValueError, match="in-flight"):
+    with pytest.raises(ValueError, match="Graph checkpoint missing"):
         await runner.resume(run_id)
     assert runner.agent.llm_client.call_count == 0
 
@@ -252,7 +247,9 @@ async def test_actual_interrupted_tool_has_nonreplayable_checkpoint(tmp_path):
     checkpoint = next((tmp_path / "runs").glob("*/checkpoint.json"))
     assert json.loads(checkpoint.read_text(encoding="utf-8"))["stage"] == "tool_inflight"
     resumed = _make_runner([_resp_finish()], config, base, tmp_path)
-    with pytest.raises(ValueError, match="in-flight"):
+    from devpilot.runtime.langgraph.operations import ManualRecoveryRequired
+
+    with pytest.raises(ManualRecoveryRequired, match="uncertain"):
         await resumed.resume(checkpoint.parent.name)
 
 
@@ -360,7 +357,7 @@ async def test_new_run_id_collision_preserves_existing_evidence(tmp_path, monkey
         calls.append(1)
         return uuid.UUID("1234abcd-0000-0000-0000-000000000000") if len(calls) == 1 else real_uuid()
 
-    monkeypatch.setattr("devpilot.runtime.custom.runner.uuid.uuid4", collision_once)
+    monkeypatch.setattr("devpilot.runtime.shared.lifecycle.uuid.uuid4", collision_once)
     runner = _make_runner([_resp_finish()], RuntimeConfig(), base, tmp_path)
     result = await runner.run(_make_task())
     assert result.status == "completed"

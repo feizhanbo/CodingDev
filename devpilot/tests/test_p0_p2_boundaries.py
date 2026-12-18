@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from devpilot.application.runtime import CustomRuntime
+from devpilot.application.runtime import ApplicationRuntime
 from devpilot.domain.result import AgentRunResult
 from devpilot.evals.runner import EvalRunner
 from devpilot.execution import execution_scope
@@ -127,12 +127,7 @@ async def test_cancelled_sync_write_is_finished_before_return(tmp_path):
     assert (tmp_path / "written").read_text(encoding="utf-8") == "finished"
 
 
-@pytest.mark.parametrize("backend", ["custom", "langgraph"])
-async def test_preparation_budget_prevents_model_dispatch(tmp_path, monkeypatch, backend):
-    if backend == "langgraph":
-        from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
-
-        monkeypatch.setattr("tests.runtime.test_runner.CustomAgentRunner", LangGraphAgentRunner)
+async def test_preparation_budget_prevents_model_dispatch(tmp_path, monkeypatch):
     base = tmp_path / "base"
     _setup_baseline(base)
     runner = _make_runner(
@@ -143,12 +138,7 @@ async def test_preparation_budget_prevents_model_dispatch(tmp_path, monkeypatch,
     assert result.budget["llm_requests"] == 0
 
 
-@pytest.mark.parametrize("backend", ["custom", "langgraph"])
-async def test_evaluation_budget_is_cumulative_across_rejections(tmp_path, monkeypatch, backend):
-    if backend == "langgraph":
-        from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
-
-        monkeypatch.setattr("tests.runtime.test_runner.CustomAgentRunner", LangGraphAgentRunner)
+async def test_evaluation_budget_is_cumulative_across_rejections(tmp_path, monkeypatch):
     from devpilot.verification.verifier import VerificationResult
 
     base = tmp_path / "base"
@@ -292,7 +282,7 @@ async def test_runtime_sessions_have_independent_budgets_cache_and_evidence(tmp_
     settings = Settings(
         _env_file=None, workspace_root=str(tmp_path / "ws"), runs_root=str(tmp_path / "runs")
     )
-    runtime = CustomRuntime(factory=factory, fake=True, settings=settings)
+    runtime = ApplicationRuntime(factory=factory, fake=True, settings=settings)
     first = await runtime.execute(RunRequest(_make_task()))
     second = await runtime.execute(RunRequest(_make_task()))
     assert first.result.status == second.result.status == "completed"
@@ -337,7 +327,7 @@ async def test_trace_failure_prevents_preparation_and_model_dispatch(tmp_path, m
 
 
 async def test_legacy_checkpoint_is_readable_but_cannot_resume(tmp_path):
-    from devpilot.runtime.custom.recovery import Checkpoint
+    from devpilot.runtime.shared.recovery import Checkpoint
     from tests.runtime.test_recovery import interrupted_run
 
     base, config, run_id, path = await interrupted_run(tmp_path)
@@ -346,7 +336,8 @@ async def test_legacy_checkpoint_is_readable_but_cannot_resume(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     assert Checkpoint.model_validate_json(path.read_text(encoding="utf-8")).schema_version == 1
     runner = _make_runner([_resp_finish()], config, base, tmp_path)
-    with pytest.raises(ValueError, match="version incompatible"):
+    (path.parent / "run-manifest.json").unlink()
+    with pytest.raises(ValueError, match="Run engine"):
         await runner.resume(run_id)
     assert runner.agent.llm_client.call_count == 0
 
@@ -357,7 +348,7 @@ async def test_persistence_failure_marker_blocks_even_an_older_ready_checkpoint(
     base, config, run_id, path = await interrupted_run(tmp_path)
     (path.parent / "failure.json").write_text('{"recoverable":false}', encoding="utf-8")
     runner = _make_runner([_resp_finish()], config, base, tmp_path)
-    with pytest.raises(ValueError, match="nonrecoverable"):
+    with pytest.raises(ValueError, match="persistence-failed"):
         await runner.resume(run_id)
     assert runner.agent.llm_client.call_count == 0
 

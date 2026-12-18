@@ -6,7 +6,7 @@ import pytest
 
 from devpilot.domain.state import Observation
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.context import ContextBuilder
+from devpilot.runtime.shared.context import ContextBuilder
 from devpilot.tools.registry import ToolRegistry
 from devpilot.verification.verifier import VerificationResult, coverage_for
 from tests.runtime.test_runner import (
@@ -97,7 +97,7 @@ def test_registry_rejects_alias_collision():
 
 def test_context_hard_limit_preserves_task_and_plan():
     from devpilot.llm.base import ContextBudgetExceeded
-    from devpilot.runtime.custom.state_manager import StateManager
+    from devpilot.runtime.shared.state_manager import StateManager
 
     state = StateManager(RuntimeConfig()).create(_make_task())
     state.task.description = "x" * 40000
@@ -156,7 +156,7 @@ async def test_oversized_task_does_not_consume_model_request(tmp_path):
 def test_oversized_latest_plan_is_not_silently_removed():
     from devpilot.domain.plan import ImplementationPlan, PlanStep
     from devpilot.llm.base import ContextBudgetExceeded
-    from devpilot.runtime.custom.state_manager import StateManager
+    from devpilot.runtime.shared.state_manager import StateManager
 
     state = StateManager(RuntimeConfig()).create(_make_task())
     state.plan = ImplementationPlan(

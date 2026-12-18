@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from devpilot.application.factory import create_runtime
-from devpilot.application.runtime import CustomRuntime
+from devpilot.application.runtime import ApplicationRuntime
 from devpilot.runtime.langgraph.runner import LangGraphAgentRunner
 from devpilot.runtime.manifest import RunManifest, read_manifest, validate_manifest
 from devpilot.settings import Settings
@@ -23,7 +23,7 @@ def save(tmp_path, **changes):
 @pytest.mark.parametrize("backend", ["fake", "openai", "langchain"])
 async def test_resume_routes_without_mutating_current_settings(tmp_path, backend):
     save(tmp_path, llm_backend=backend)
-    settings = Settings(_env_file=None, runtime="custom", llm_backend="openai",
+    settings = Settings(_env_file=None, llm_backend="openai",
                         runs_root=str(tmp_path))
     calls = []
 
@@ -34,13 +34,11 @@ async def test_resume_routes_without_mutating_current_settings(tmp_path, backend
         calls.append(options)
         return SimpleNamespace(resume_outcome=resume)
 
-    runtime = CustomRuntime(factory=factory, settings=settings)
+    runtime = ApplicationRuntime(factory=factory, settings=settings)
     assert await runtime.resume("run_12345678") == "run_12345678"
-    assert calls[0]["settings"].runtime == "langgraph"
     assert calls[0]["fake"] == (backend == "fake")
     if backend != "fake":
         assert calls[0]["settings"].llm_backend == backend
-    assert settings.runtime == "custom"
     assert settings.llm_backend == "openai"
 
 
@@ -69,6 +67,14 @@ async def test_real_bootstrap_selects_recorded_graph_and_fake_client(tmp_path, m
 
     monkeypatch.setattr(LangGraphAgentRunner, "resume_outcome", inspect_runner)
     runtime = create_runtime(settings=Settings(
-        _env_file=None, runtime="custom", llm_backend="openai", runs_root=str(tmp_path),
+        _env_file=None, llm_backend="openai", runs_root=str(tmp_path),
     ))
     assert await runtime.resume("run_12345678") == ("langgraph", "FakeLLMClient")
+
+
+async def test_custom_history_read_only(tmp_path):
+    save(tmp_path, runtime="custom")
+    settings = Settings(_env_file=None, runs_root=str(tmp_path))
+    assert read_manifest(tmp_path, "run_12345678").runtime == "custom"
+    with pytest.raises(ValueError, match="inspect only"):
+        await create_runtime(settings=settings).resume("run_12345678")

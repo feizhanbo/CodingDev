@@ -8,7 +8,7 @@ from devpilot.domain.decision import AgentDecision, FinishIntent, ToolAction
 from devpilot.domain.state import DevPilotState
 from devpilot.domain.task import DevelopmentTask
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.loop_guard import (
+from devpilot.runtime.shared.loop_guard import (
     DuplicateActionDetected,
     LoopGuard,
     MaxModifiedFilesExceeded,

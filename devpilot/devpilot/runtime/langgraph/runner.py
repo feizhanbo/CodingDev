@@ -261,8 +261,7 @@ class LangGraphAgentRunner(RuntimeLifecycle):
                 self._resuming_graph = False
 
     async def _execute_loop(self, state, workspace_path, trusted, start_time):
-        # Graph schedules every business operation; the inherited custom loop
-        # is never invoked. Ephemeral dependencies stay outside serialized state.
+        # Keep ephemeral dependencies outside serialized graph state.
         pending = {}
         journal = OperationJournal(self.sandbox, state.run_id)
 

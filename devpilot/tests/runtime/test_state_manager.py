@@ -7,7 +7,7 @@ import pytest
 from devpilot.domain.state import Observation
 from devpilot.domain.task import DevelopmentTask
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.custom.state_manager import StateManager
+from devpilot.runtime.shared.state_manager import StateManager
 from devpilot.tools.context import ToolResult
 
 

@@ -46,7 +46,9 @@ async def test_artifact_failure_keeps_recovery_result(tmp_path, monkeypatch):
         raise OSError("synthetic disk error")
 
     monkeypatch.setattr(runner.sandbox, "save_artifact", fail)
-    monkeypatch.setattr("devpilot.runtime.custom.runner.tempfile.gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(
+        "devpilot.runtime.shared.lifecycle.tempfile.gettempdir", lambda: str(tmp_path)
+    )
     result = await runner.run(_make_task())
     assert result.artifact_errors
     assert Path(result.recovery_file).is_file()

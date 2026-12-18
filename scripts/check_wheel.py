@@ -81,15 +81,15 @@ def interrupted_graph(**options):
 
 async def verify_runtimes():
     contracts = []
-    for backend in ('custom', 'langgraph'):
-        settings = Settings(_env_file=None, runtime=backend,
+    for mode in ('fresh', 'resume'):
+        settings = Settings(_env_file=None,
             test_python=sys.executable,
-            workspace_root=str(Path.cwd() / backend / 'workspaces'),
-            runs_root=str(Path.cwd() / backend / 'runs'))
+            workspace_root=str(Path.cwd() / mode / 'workspaces'),
+            runs_root=str(Path.cwd() / mode / 'runs'))
         request = RunRequest(
             DevelopmentTask(id='WHEEL', title='Fix addition', description='Fix addition',
                 acceptance_criteria=['Addition is correct', 'Add tests']))
-        if backend == 'langgraph':
+        if mode == 'resume':
             runtime = create_runtime(settings=settings, fake=True, factory=interrupted_graph)
             try:
                 await runtime.execute(request)
@@ -103,7 +103,7 @@ async def verify_runtimes():
             assert not (directory / 'result.json').exists()
             # A fresh application with conflicting defaults must use the recorded
             # graph/Fake backends. No test helpers or original service instances.
-            fallback = settings.model_copy(update={'runtime': 'custom', 'llm_backend': 'openai'})
+            fallback = settings.model_copy(update={'llm_backend': 'openai'})
             outcome = await create_runtime(settings=fallback, fake=False).resume(directory.name)
         else:
             outcome = await create_runtime(settings=settings, fake=True).execute(request)
@@ -112,14 +112,14 @@ async def verify_runtimes():
         assert result.total_steps == 7
         assert result.budget['llm_requests'] == 8
         manifest = json.loads((Path(outcome.artifacts) / 'run-manifest.json').read_text())
-        assert manifest['runtime'] == backend and manifest['llm_backend'] == 'fake'
-        if backend == 'langgraph':
+        assert manifest['runtime'] == 'langgraph' and manifest['llm_backend'] == 'fake'
+        if mode == 'resume':
             assert (Path(outcome.artifacts) / 'graph.sqlite').is_file()
         contracts.append((result.total_steps, result.budget['llm_requests'],
                           [o.name for o in result.observations], outcome.final_diff))
     assert contracts[0] == contracts[1]
 
 asyncio.run(verify_runtimes())
-print('Installed wheel CLI, resources, both runtime contracts and graph resume verified')
+print('Installed wheel CLI, resources, fresh execution and graph resume verified')
 """
     subprocess.run([str(python), "-I", "-c", code], cwd=root, check=True)

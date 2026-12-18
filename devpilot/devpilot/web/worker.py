@@ -17,14 +17,22 @@ async def execute(path, launch_id=None):
     # Parent publishes the process identity before the worker writes job state.
     for _ in range(100):
         job = read_json(path)
-        if job.get("pid") and job.get("launch_id") == launch_id and (
-            launch_id is None or job.get("status") == "queued"
+        if (
+            job.get("pid")
+            and job.get("launch_id") == launch_id
+            and (launch_id is None or job.get("status") == "queued")
         ):
             break
         await asyncio.sleep(0.05)
     else:
         return
     settings = workbench_settings()
+    if job.get("skill_binding"):
+        options = job["skill_binding"]["options"]
+        settings = settings.model_copy(
+            update={"skill_mode": options["mode"], "skill_name": options["name"]}
+        )
+        settings._expected_binding = job["binding_sha256"]
     job.update(status="running")
     save(path, job)
 

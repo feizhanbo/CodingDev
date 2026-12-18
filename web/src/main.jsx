@@ -56,6 +56,8 @@ const phaseLabel = {
   completed: "执行完成",
 };
 function App() {
+  const [skills, setSkills] = useState([]),
+    [skillChoice, setSkillChoice] = useState("default");
   const [tasks, setTasks] = useState([]),
     [env, setEnv] = useState({}),
     [jobs, setJobs] = useState([]),
@@ -83,6 +85,9 @@ function App() {
       .then(setJobs)
       .catch((e) => setError(e.message));
   useEffect(() => {
+    api("/skills")
+      .then(setSkills)
+      .catch((e) => setError(e.message));
     Promise.all([api("/tasks"), api("/environment"), api("/jobs")])
       .then(([t, e, j]) => {
         setTasks(t);
@@ -192,6 +197,11 @@ function App() {
                 form.criteria.split("\n").filter((x) => x.trim()),
             }
           : { issue_id: selected };
+      if (skillChoice !== "default") {
+        body.skill = ["off", "auto"].includes(skillChoice)
+          ? { mode: skillChoice }
+          : { mode: "manual", name: skillChoice };
+      }
       const j = await post("/jobs", body);
       choose(j.job_id);
       refresh();
@@ -222,8 +232,13 @@ function App() {
     setError("");
     try {
       const c = await post("/jobs/" + jobId + "/compare", {});
-      setJob((j) => selection.current === jobId && j?.job_id === jobId && j.run_id === c.run_id
-        ? { ...j, comparison: c } : j);
+      setJob((j) =>
+        selection.current === jobId &&
+        j?.job_id === jobId &&
+        j.run_id === c.run_id
+          ? { ...j, comparison: c }
+          : j,
+      );
     } catch (e) {
       if (selection.current === jobId) setError(e.message);
     } finally {
@@ -234,6 +249,8 @@ function App() {
     active = jobs.some((j) => ["queued", "running"].includes(j.status)),
     visible = replay ? events.slice(0, position) : events,
     result = job?.result,
+    record = job?.evaluation?.skill ?? result?.skill,
+    binding = record?.binding ?? job?.skill_binding,
     coverage =
       job?.evaluation?.acceptance_coverage || result?.acceptance_coverage || [],
     evaluation = job?.evaluation;
@@ -436,6 +453,29 @@ function App() {
               )}
               <option value="custom">自定义 ShopFlow 需求</option>
             </select>
+            <label htmlFor="skill" className="field-label">
+              新任务技能
+            </label>
+            <select
+              id="skill"
+              value={skillChoice}
+              onChange={(e) => setSkillChoice(e.target.value)}
+            >
+              <option value="default">服务端默认（自检默认关闭）</option>
+              <option value="off">关闭</option>
+              {skills.length > 0 && (
+                <option value="auto">根据需求自动选择</option>
+              )}
+              {skills.map((m) => (
+                <option key={m.name} value={m.name} disabled={!m.available}>
+                  {m.name} · {m.version}
+                  {m.available ? "" : "（权限不足）"}
+                </option>
+              ))}
+            </select>
+            <small>
+              {skills.find((m) => m.name === skillChoice)?.description}
+            </small>
             {selected === "custom" && !job ? (
               <div className="custom">
                 <input
@@ -640,9 +680,42 @@ function App() {
                   <div>
                     <p>{job.recovery.reason}</p>
                     {job.recovery.allowed && (
-                      <button disabled={busy || active} onClick={resume}>从检查点继续</button>
+                      <button disabled={busy || active} onClick={resume}>
+                        从检查点继续
+                      </button>
                     )}
                   </div>
+                )}
+                {job && (
+                  <details open>
+                    <summary>
+                      运行技能 ·{" "}
+                      {binding?.selection.name ??
+                        (binding ? "未启用" : "历史未知")}
+                      {binding?.version && " " + binding.version}
+                    </summary>
+                    {binding && (
+                      <p>
+                        模式 {binding.options.mode} · 原因{" "}
+                        {binding.selection.reason}
+                        {record &&
+                          " · 注入 " +
+                            record.injections +
+                            " 次 / " +
+                            record.characters +
+                            " 字符 · 降级 " +
+                            record.reductions +
+                            " 次 · 拒绝 " +
+                            record.denials +
+                            " 次"}
+                      </p>
+                    )}
+                    {binding && (
+                      <small>
+                        可用工具 {binding.effective_tools.join(" · ") || "无"}
+                      </small>
+                    )}
+                  </details>
                 )}
                 <div className="evidence-cards">
                   <div>
@@ -700,8 +773,11 @@ function App() {
                             ? "失败"
                             : "未验证"}
                       </span>
-                      <span>{c.criterion}
-                        <small style={{display:"block",overflowWrap:"anywhere"}}>
+                      <span>
+                        {c.criterion}
+                        <small
+                          style={{ display: "block", overflowWrap: "anywhere" }}
+                        >
                           {c.checks?.join(" · ")} {c.reason}
                         </small>
                       </span>
@@ -713,7 +789,15 @@ function App() {
                 <details>
                   <summary>查看原始验证证据</summary>
                   <pre>
-                    {JSON.stringify({coverage, verification: result?.verification, evaluation: evaluation?.verification}, null, 2)}
+                    {JSON.stringify(
+                      {
+                        coverage,
+                        verification: result?.verification,
+                        evaluation: evaluation?.verification,
+                      },
+                      null,
+                      2,
+                    )}
                   </pre>
                 </details>
               </div>
@@ -800,7 +884,11 @@ function App() {
                                   "badge " + (c.passed ? "completed" : "failed")
                                 }
                               >
-                                {c.passed == null ? "缺少基线" : c.passed ? "检查通过" : "检查失败"}
+                                {c.passed == null
+                                  ? "缺少基线"
+                                  : c.passed
+                                    ? "检查通过"
+                                    : "检查失败"}
                               </span>
                             )}
                           </h4>
@@ -849,7 +937,10 @@ function App() {
                     })}
                   </div>
                   <p className="hash">
-                    {job.comparison.source === "verified_snapshot" ? "验证快照" : "诊断快照（不计入验收）"} SHA-256：{job.comparison.candidate_sha256}
+                    {job.comparison.source === "verified_snapshot"
+                      ? "验证快照"
+                      : "诊断快照（不计入验收）"}{" "}
+                    SHA-256：{job.comparison.candidate_sha256}
                     <br />
                     证据时间：{job.comparison.created_at}
                   </p>

@@ -11,6 +11,7 @@ class SkillManager:
     def __init__(
         self, options=None, *, max_chars=2400, operator_limit=None, enabled=True, loader=None
     ):
+        self.expected_binding = None
         self.options = options or SkillOptions()
         self.max_chars = max_chars
         self.operator_limit = operator_limit
@@ -19,12 +20,15 @@ class SkillManager:
 
     @classmethod
     def from_settings(cls, settings):
-        return cls(
+        manager = cls(
             SkillOptions(mode=settings.skill_mode, name=settings.skill_name),
             max_chars=settings.skill_max_chars,
             enabled=settings.skills_enabled,
             operator_limit=settings.skill_operator_tools,
         )
+
+        manager.expected_binding = settings._expected_binding
+        return manager
 
     def prepare(self, task, available, *, restore=None):
         options = restore.binding.options if restore else self.options
@@ -48,6 +52,12 @@ class SkillManager:
             effective_tools=resolve(meta, available, self.operator_limit),
             max_chars=self.max_chars,
         )
+        if (
+            not restore
+            and self.expected_binding
+            and self.expected_binding != binding.binding_sha256
+        ):
+            raise ValueError("skill_binding_changed")
         if restore:
             if not (
                 restore.binding_sha256 == restore.binding.binding_sha256 == binding.binding_sha256

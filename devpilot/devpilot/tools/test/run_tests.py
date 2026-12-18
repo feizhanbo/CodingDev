@@ -9,6 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
+from devpilot.interpreters import python_entrypoint
 from devpilot.processes import run_process_async
 from devpilot.security import process_environment
 from devpilot.storage import ArtifactQuotaExceeded
@@ -60,11 +61,7 @@ constraints:
         self.output_limit_bytes = output_limit_bytes
         self.secrets: tuple[str, ...] = ()
         executable = python_executable or sys.executable
-        self.python_executable = (
-            str(Path(executable).resolve())
-            if "/" in executable or "\\" in executable
-            else executable
-        )
+        self.python_executable = python_entrypoint(executable)
         self.timeout_seconds = timeout_seconds
         self.runs_root = Path(runs_root).resolve()
 

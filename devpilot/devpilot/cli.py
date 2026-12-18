@@ -33,6 +33,53 @@ from devpilot.application.bootstrap import (  # noqa: E402, F401
     smoke_repository,
 )
 
+skills_app = typer.Typer(help="Inspect bundled skills")
+app.add_typer(skills_app, name="skills")
+
+
+def _catalog():
+    from devpilot.skills.loader import SkillLoader
+    from devpilot.skills.registry import SkillRegistry
+    from devpilot.tools.registry import ToolRegistry
+
+    tools = ToolRegistry()
+    register_all_tools(tools)
+    loader = SkillLoader()
+    try:
+        return loader, SkillRegistry(loader.discover(), tools.names)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@skills_app.command("list")
+def list_skills():
+    _, registry = _catalog()
+    for meta in registry.entries.values():
+        typer.echo(f"{meta.name} {meta.version}  {meta.description}")
+
+
+@skills_app.command("show")
+def show_skill(name: str, body: bool = typer.Option(False, "--body")):
+    loader, registry = _catalog()
+    try:
+        meta = registry.get(name)
+        typer.echo(meta.model_dump_json(indent=2))
+        if body:
+            for key, value in loader.load(meta).sections:
+                typer.echo(f"## {key}\n{value}")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@skills_app.command("validate")
+def validate_skills():
+    loader, registry = _catalog()
+    for meta in registry.entries.values():
+        try:
+            typer.echo(f"{meta.name} {loader.load(meta).digest}")
+        except (ValueError, OSError) as exc:
+            raise typer.BadParameter(f"{meta.name}: {exc}") from exc
+
 
 def _format_tool_result(tool: str, success: bool, data: dict | None) -> str:
     """Format a tool result into a concise one-line summary."""

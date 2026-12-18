@@ -91,3 +91,16 @@ def test_inspect_resolves_configured_runs_directory(tmp_path, monkeypatch):
     result = CliRunner().invoke(app, ["inspect", "example"])
     assert result.exit_code == 0
     assert "configuration works" in result.output
+
+
+def test_preserves_venv_entrypoint(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    entry = tmp_path / "venv" / "python"
+    entry.parent.mkdir()
+    try:
+        entry.symlink_to(sys.executable)
+    except OSError:
+        pytest.skip("symlink creation unavailable")
+    settings = Settings(_env_file=None, test_python="venv/python")
+    assert settings.test_python == str(entry)
+    assert RunTests(python_executable=settings.test_python).python_executable == str(entry)

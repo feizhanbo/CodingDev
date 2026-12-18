@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import sys
-from pathlib import Path
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from devpilot.interpreters import python_entrypoint
 from devpilot.llm.config import LLMConfig
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.workspace.config import WorkspaceConfig
@@ -60,7 +60,7 @@ class Settings(BaseSettings):
     @field_validator("test_python")
     @classmethod
     def absolute_interpreter(cls, value: str) -> str:
-        return str(Path(value).resolve()) if "/" in value or "\\" in value else value
+        return python_entrypoint(value)
 
     def runtime_config(self) -> RuntimeConfig:
         return RuntimeConfig(

@@ -17,7 +17,12 @@ from devpilot.processes import run_cancellable, run_sync
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.tools.context import ToolContext
 from devpilot.tools.registry import ToolRegistry
-from devpilot.verification.evidence import is_test, materialize_candidate, read_manifest
+from devpilot.verification.evidence import (
+    candidate_digest,
+    is_test,
+    materialize_candidate,
+    read_manifest,
+)
 
 _FORBIDDEN_FILES = {".env", ".git/config", "id_rsa", "id_ed25519"}
 _MAX_MODIFIED_FILES = 10
@@ -31,6 +36,7 @@ class VerificationResult(BaseModel):
     failure_reason: str | None = None
     coverage: list[dict] = []
     evidence_ref: str | None = None
+    candidate_sha256: str | None = None
 
 
 class TaskVerifier:
@@ -100,6 +106,7 @@ class TaskVerifier:
                 ],
                 failure_reason=str(exc),
             )
+        digest = await run_sync(candidate_digest, candidate)
         # Actual files, including untracked additions and deletions, are authoritative.
         state.modified_files = changed
         checks.append(
@@ -192,6 +199,10 @@ class TaskVerifier:
                     "message": "New tests supplied" if additions else "Issue requires new tests",
                 }
             )
+        if await run_sync(candidate_digest, candidate) != digest:
+            return VerificationResult(
+                success=False, checks=checks, failure_reason="Verified candidate changed"
+            )
         (trusted.parent / "final.diff").write_text(diff, encoding="utf-8", newline="")
         self.last_results[state.run_id] = {
             "visible": visible.model_dump(),
@@ -206,6 +217,7 @@ class TaskVerifier:
             failure_reason="; ".join(failed) if failed else None,
             coverage=coverage_for(task, checks),
             evidence_ref=str(candidate.parent),
+            candidate_sha256=digest,
         )
 
     async def _check_visible_tests(

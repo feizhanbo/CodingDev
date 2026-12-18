@@ -70,6 +70,13 @@ Git Diff + Delivery Report
 
 ---
 
+## Web 工作台
+
+安装 Python 3.12、uv、Git 和 Node.js 22 或更新版本后，从仓库根目录执行 Linux 的
+`./workbench.sh --build` 或 Windows 的 `.\workbench.ps1 -Build`。
+打开 http://127.0.0.1:8765 ，先运行免密钥的流程自检。
+详见[启动、任务与恢复](docs/workbench.md)。
+
 ## 快速开始
 
 本分支只运行 LangGraph。请移除旧环境中的 DEVPILOT_RUNTIME 和命令行 --runtime 选项。模型选择独立配置。
@@ -313,7 +320,7 @@ DEVPILOT_BASE_REPO=../shopflow-order-service
 - 本地工作区不提供进程级网络隔离，仅运行可信项目。
 - 无生产部署（V1 目标是本地实验与工程基线）
 - 无长期记忆（只做 Run State，不引入向量库）
-- 无 Web UI（CLI only）
+- [Web 工作台](docs/workbench.md) 运行于本机，仅支持单任务执行。
 
 ---
 

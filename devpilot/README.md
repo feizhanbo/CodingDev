@@ -40,7 +40,7 @@ uv run python -m app.db.seed  # Initialize sample data
 ### Run an Issue
 
 ```bash
-# With real LLM (requires OPENAI_API_KEY)
+# With real LLM (requires DEVPILOT_API_KEY)
 cp .env.example .env  # Edit and add your API key
 uv run python -m devpilot.cli run devpilot/evals/issues/DEV-001.yaml
 
@@ -156,10 +156,10 @@ See `.env.example` for all configuration options.
 - No Git commit/push (manual review required)
 - No GitHub/Jira integration
 - No Multi-Agent
-- No network access (sandboxed)
+- No OS-level network isolation. Use trusted repositories.
 - No production deployment (local experiment)
 - No long-term memory
-- No Web UI (CLI only)
+- [Local Web workbench](../docs/workbench.md) requires the repository frontend build.
 
 ## Project Structure
 

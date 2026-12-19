@@ -40,6 +40,10 @@ class SkillManager:
             loader = self.loader or SkillLoader()
             catalog = SkillRegistry(loader.discover(), available)
         selection = restore.binding.selection if restore else select(task, options, catalog)
+        if (options.mode == "off" and selection.name is not None) or (
+            options.mode == "manual" and options.name != selection.name
+        ):
+            raise ValueError("Inconsistent skill selection")
         if selection.name:
             document = loader.load(catalog.get(selection.name))
         meta = document.meta if document else None

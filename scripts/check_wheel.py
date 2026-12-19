@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -11,9 +12,19 @@ wheel = next((repo / "devpilot" / "dist").glob("devpilot-*.whl"))
 with tempfile.TemporaryDirectory(prefix="devpilot-wheel-") as tmp:
     root = Path(tmp)
     env = root / "venv"
-    subprocess.run(["uv", "venv", "--offline", str(env), "--python", "3.12"], check=True)
-    python = env / ("Scripts/python.exe" if __import__("os").name == "nt" else "bin/python")
-    subprocess.run(["uv", "pip", "install", "--offline", "--python", str(python), str(wheel)], check=True)
+    # Reuse the frozen dependency set. A fresh CI cache need not contain index metadata.
+    subprocess.run(
+        ["uv", "sync", "--offline", "--frozen", "--no-install-project", "--python", "3.12"],
+        cwd=repo / "devpilot",
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(env)},
+        check=True,
+    )
+    python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    subprocess.run(
+        ["uv", "pip", "install", "--offline", "--no-deps", "--python", str(python), str(wheel)],
+        check=True,
+    )
+    subprocess.run(["uv", "pip", "check", "--python", str(python)], check=True)
     code = """
 from pathlib import Path
 import devpilot

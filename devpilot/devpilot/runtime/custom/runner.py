@@ -205,7 +205,9 @@ class CustomAgentRunner:
                     checkpoint.state.task, self.registry.names, restore=checkpoint.skill
                 )
             except (OSError, ValueError) as exc:
-                self._skill_event(checkpoint.state, "skill_restore_rejected", {"reason": str(exc)})
+                self._skill_event(
+                    checkpoint.state, "skill_restore_rejected", {"reason": type(exc).__name__}
+                )
                 raise
             return await self._run(checkpoint.state.task, run_id, checkpoint, session)
 
@@ -248,8 +250,12 @@ class CustomAgentRunner:
         try:
             self._trace(run_id, 0, state.phase, "run_started")
             # 2. Create workspace and freeze trusted evidence before any action.
+            selection_start = time.monotonic()
             session = session or self.skill_manager.prepare(task, self.registry.names)
             binding = session.binding
+            selection_time = (
+                time.monotonic() - selection_start if binding.options.mode != "off" else 0
+            )
             self.skill_record = (
                 recovery.skill
                 if recovery
@@ -294,8 +300,9 @@ class CustomAgentRunner:
                     Path(workspace_path), Path(self.sandbox.get_runs_dir(run_id))
                 )
                 self.preparation_ms = int((time.time() - start_time) * 1000)
-                self.deadline = time.monotonic() + self.config.max_run_seconds
-                self.deadline_at = time.time() + self.config.max_run_seconds
+                remaining = max(0, self.config.max_run_seconds - selection_time)
+                self.deadline = time.monotonic() + remaining
+                self.deadline_at = time.time() + remaining
             if self.verifier:
                 self.verifier.bind_snapshot(run_id, trusted)
             if self.verifier:

@@ -189,6 +189,24 @@ def _display_summary(result: AgentRunResult, task: DevelopmentTask) -> None:
     console.print(table)
 
 
+def _task_settings(env_file, test_python, fake, skill_mode, skill):
+    overrides = {"test_python": test_python} if test_python else {}
+    if skill_mode is not None or skill is not None:
+        overrides.update(
+            skill_name=skill, skill_mode=skill_mode if skill_mode is not None else "manual"
+        )
+    elif fake:
+        overrides.update(skill_name=None, skill_mode="off")
+    from devpilot.skills.models import SkillOptions
+
+    settings = Settings(_env_file=env_file, **overrides)
+    try:
+        SkillOptions(mode=settings.skill_mode, name=settings.skill_name)
+    except ValueError as exc:
+        raise typer.BadParameter("Choose off, auto, or manual with --skill NAME") from exc
+    return settings
+
+
 @app.command()
 def run(
     issue_file: str = typer.Argument(..., help="Path to issue YAML file"),
@@ -206,20 +224,7 @@ def run(
     console.print(f"[bold]Loaded issue:[/] {task.id} - {task.title}")
 
     # 2. Initialize components
-    overrides = {"test_python": test_python} if test_python else {}
-    if skill_mode is not None or skill is not None:
-        overrides.update(
-            skill_name=skill, skill_mode=skill_mode if skill_mode is not None else "manual"
-        )
-    elif fake:
-        overrides.update(skill_name=None, skill_mode="off")
-    from devpilot.skills.models import SkillOptions
-
-    settings = Settings(_env_file=env_file, **overrides)
-    try:
-        SkillOptions(mode=settings.skill_mode, name=settings.skill_name)
-    except ValueError as exc:
-        raise typer.BadParameter("Choose off, auto, or manual with --skill NAME") from exc
+    settings = _task_settings(env_file, test_python, fake, skill_mode, skill)
     config = settings.runtime_config()
     callback = _make_rich_callback(task.id, verbose=verbose)
     runner = initialize_components(
@@ -451,20 +456,7 @@ def eval(
     """Run evaluation on issues."""
     from devpilot.evals.runner import EvalRunner
 
-    overrides = {"test_python": test_python} if test_python else {}
-    if skill_mode is not None or skill is not None:
-        overrides.update(
-            skill_name=skill, skill_mode=skill_mode if skill_mode is not None else "manual"
-        )
-    elif fake:
-        overrides.update(skill_name=None, skill_mode="off")
-    from devpilot.skills.models import SkillOptions
-
-    settings = Settings(_env_file=env_file, **overrides)
-    try:
-        SkillOptions(mode=settings.skill_mode, name=settings.skill_name)
-    except ValueError as exc:
-        raise typer.BadParameter("Choose off, auto, or manual with --skill NAME") from exc
+    settings = _task_settings(env_file, test_python, fake, skill_mode, skill)
     ws_config = settings.workspace_config()
     from devpilot.evals.benchmark import packaged_baseline
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import runpy
 from pathlib import Path
 
 import pytest
@@ -40,7 +41,11 @@ async def test_capability_verdict_requires_trusted_evidence(
         (hidden / "DEV-001").mkdir(parents=True)
         (hidden / "DEV-001/test_hidden.py").write_text(test_code, encoding="utf-8")
     settings = Settings(
-        _env_file=None, workspace_root=str(tmp_path / "ws"), runs_root=str(tmp_path / "runs")
+        _env_file=None,
+        skill_mode="manual",
+        skill_name="bug-fix",
+        workspace_root=str(tmp_path / "ws"),
+        runs_root=str(tmp_path / "runs"),
     )
     evaluator = EvalRunner(
         str(tmp_path), issues_dir=str(issues), hidden_tests_dir=str(hidden), settings=settings
@@ -62,6 +67,7 @@ async def test_capability_verdict_requires_trusted_evidence(
 
     monkeypatch.setattr(evaluator, "_run_hidden_tests", evaluate_snapshot)
     result = await evaluator.run_eval("DEV-001", fake=False)
+    assert result.skill["binding"]["selection"]["name"] == "bug-fix"
     digest = result.verification["candidate_sha256"]
     for suite in ("visible", "hidden", "added"):
         assert result.verification[suite]["candidate_sha256"] == digest
@@ -72,6 +78,13 @@ async def test_capability_verdict_requires_trusted_evidence(
     assert not (Path(settings.workspace_root) / result.run_id / "repo/hidden_tests").exists()
     saved = Path(settings.runs_root) / result.run_id / "eval_result.json"
     assert saved.is_file()
+
+    # Exercise the report reader against real artifact layouts, including non-PASS verdicts.
+    reader = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/compare_skills.py"))
+    slots = reader["plan"](True)
+    slots[1]["path"] = str(saved.relative_to(tmp_path))
+    summary = reader["compare"]({"pilot": True, "runs": slots}, tmp_path)
+    assert summary["manual"]["counts"][status] == 1
 
 
 async def test_bad_issue_preserves_error_artifact(tmp_path):

@@ -1,5 +1,7 @@
 # DevPilot V1
 
+See the [bundled skills guide](../docs/skills/usage.md) for opt-in routing, CLI flags, evidence and checkpoint compatibility.
+
 Enterprise development task agent: Issue → Code → Test → Repair → Verify → Report
 
 ## Overview

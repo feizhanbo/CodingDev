@@ -21,6 +21,19 @@ jobs:
       - name: Install ShopFlow
         working-directory: shopflow-order-service
         run: uv sync --frozen
+      - name: Validate bundled skills
+        working-directory: devpilot
+        run: uv run --frozen devpilot skills validate
+      - uses: actions/setup-node@v4
+        if: runner.os == 'Linux'
+        with:
+          node-version: '22'
+      - name: Build workbench
+        if: runner.os == 'Linux'
+        working-directory: web
+        run: |
+          npm ci --replace-registry-host=always --registry=https://registry.npmjs.org
+          npm run build
       - name: Lint DevPilot
         working-directory: devpilot
         run: uv run --frozen ruff check .

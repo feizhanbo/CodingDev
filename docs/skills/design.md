@@ -1,6 +1,6 @@
 # Skills 独立管理层详细设计
 
-**提案，尚未实现。** 基线为 self-runtime 的 6af9ac1。模块路径相对 devpilot/devpilot/。开发顺序和发布标准见[开发计划](README.md)。
+**原始设计。** 当前实现与限制见[使用指南](usage.md)。 基线为 self-runtime 的 6af9ac1。模块路径相对 devpilot/devpilot/。开发顺序和发布标准见[开发计划](README.md)。
 
 ## 1. 架构与责任
 

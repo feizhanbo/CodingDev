@@ -14,6 +14,11 @@ def test_routing():
     tools = ToolRegistry()
     register_all_tools(tools)
     catalog = SkillRegistry(SkillLoader().discover(), tools.names)
+    repeated = DevelopmentTask(
+        id="X", title="Review", description="FIX fix Fix " * 50, acceptance_criteria=["X"]
+    )
+    decision = select(repeated, SkillOptions(mode="auto"), catalog)
+    assert decision.name is None and decision.score == 1
     counts = Counter()
     for row in Path(__file__).with_name("routing.tsv").read_text(encoding="utf8").splitlines():
         split, label, title = row.split("\t")

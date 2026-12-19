@@ -25,3 +25,32 @@
 ## 离线回归
 
 前端构建后，在 devpilot 目录运行 `uv run --frozen pytest -q tests/test_web_workbench.py`。业务探针测试需要先同步 ShopFlow 环境。测试包含 API 到独立 Worker 的自检和模拟中断恢复，无需密钥。
+
+## 运行诊断
+
+- 直接打开首页时自动选中正在执行的任务。带有 `?job=` 参数的链接保留指定历史记录。
+- 综合评测同时考虑运行结果和验收证据。即使隐藏测试通过，超出步数预算的运行仍可能失败。
+- 缺少最终 Diff 的失败任务使用当前隔离工作区与受信基线生成临时诊断差异。该视图会随工作区变化，不写入交付产物。
+- 部分请求缺少用量时，仅汇总有记录的 Token 并显示覆盖次数。该数值不能当作完整账单。
+- 对官方 api.deepseek.com 的 deepseek-v4 系列，两个模型适配器均关闭思考模式，给 JSON 决策保留输出预算。
+
+## 自然语言研发（试用）
+
+在 devpilot/.env 设置 `DEVPILOT_NL_ENABLED=true`，重启工作台并重新构建前端。Linux 可用 `DEVPILOT_NL_ENABLED=true ./workbench.sh --build`。默认关闭，设为 false 并重启可恢复经典入口。原有任务、评测和自检继续使用同一执行队列。
+
+1. 在“自然语言研发”输入需求，无需题号。例：“给订单列表加金额范围过滤，按 total_amount 计算，含上下限，允许单边，反向区间返回 400，先过滤再分页，保留原行为并新增测试。”
+2. 根据追问补充信息，检查草稿中的验收条件和假设。编辑后先保存，只有点击“确认并启动研发”才创建 CUSTOM 任务。会话内出现明确只读限制时，另开会话再提交修改。最多 8 次输入，超过 3 轮澄清后可用下方手填表单。
+3. 问答示例为“只解释订单列表在哪里分页”。系统按文件名和关键词从 app 下两层 Python 文件中选取有界片段，发送到配置的模型，不执行仓库命令。返回文件及行号，仅校验引用范围，结论仍需审阅。
+4. 同一浏览器标签页通过 sessionStorage 恢复最近会话，选择自然语言运行可读取其关联会话。消息和模型结果保存在 runs_root/conversations，按本地敏感数据管理。不要输入凭据，使用前确认允许将需求和相关代码发送给供应商。识别和只读回答独立使用 OpenAI 兼容 JSON API，执行阶段沿用所选适配器，各阶段分别计量。
+5. 会话接口前缀为 /api/conversations。POST 创建传 message、key，GET /{id} 查看，POST /{id}/messages 传 revision、message，PATCH /{id}/draft 传 revision、draft，POST /{id}/execute 传 revision、key。key 使用 UUID。重复执行使用原 key，版本冲突先重新读取。请求失败不自动重放，启动状态不明时先检查运行记录。
+
+### 开发验证
+
+在 devpilot 下运行 `.venv/bin/python -m pytest -q tests/test_intake.py tests/test_web_workbench.py`。在 web 下运行 `npm run build`。独立金额过滤检查在仓库根目录运行，参数必须指向可信的 ShopFlow 源码根目录。检查在临时副本执行候选应用，使用原始 tests/conftest.py，不写入候选仓库。
+
+```sh
+shopflow-order-service/.venv/bin/python scripts/check_intake_amount.py shopflow-order-service
+shopflow-order-service/.venv/bin/python scripts/check_intake_amount.py "$CANDIDATE"
+```
+
+原版预期只有无过滤用例通过。第二条命令的 CANDIDATE 优先取已通过验证的 verification-*/b 快照。检查独立于工作台验收覆盖率，仅适用于 min_amount 与 max_amount 这组接口约定。

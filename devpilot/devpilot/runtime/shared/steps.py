@@ -4,7 +4,7 @@ import logging
 import time
 
 from devpilot.domain.state import Observation
-from devpilot.llm.base import ContextBudgetExceeded
+from devpilot.llm.base import ContextBudgetExceeded, LLMMessage
 from devpilot.runtime.shared.loop_guard import GuardrailViolation, MaxRetriesExceeded
 from devpilot.storage import tree_bytes
 from devpilot.tools.context import ToolContext
@@ -27,6 +27,24 @@ class ExecutionSteps:
     def _end_model_request(self, state, decision):
         """Runtime-specific receipt after local request accounting."""
 
+    def _attempt_messages(self, messages, attempt):
+        """Use the same deterministic retry input during dispatch and journal recovery."""
+        if attempt == 1:
+            return messages
+        hint = (
+            'Retry: return one valid JSON object only. Example shape: '
+            '{"action":{"tool":"code.apply_patch","arguments":{"patch":"..."}}}. '
+            'Escape all quotes and newlines inside JSON strings.'
+            if attempt == 2 else
+            'Final retry: simplify to one small action. Use strict JSON, no markdown, '
+            'no comments, no literal line breaks in strings. Use a single top-level key.'
+        )
+        builder = self.context_builder
+        available = builder.max_context_chars - builder.reserved_chars
+        if sum(len(m.content) for m in messages) + len(hint) > available:
+            return messages
+        return [*messages, LLMMessage(role="user", content=hint)]
+
     async def decide_step(self, state, messages):
         run_id = state.run_id
         # Retry LLM call on empty/error responses
@@ -40,12 +58,13 @@ class ExecutionSteps:
             self.request_count += 1
             self.attempts_in_turn = _attempt + 1
             self.agent.last_request = None
-            self._begin_model_request(state, messages)
+            current = self._attempt_messages(messages, self.attempts_in_turn)
+            self._begin_model_request(state, current)
             self._checkpoint(state, "llm_inflight")
             try:
                 timeout = min(self.config.llm_timeout_seconds, self._remaining())
                 decision = await self.decisions.decide(
-                    self.agent, self.registry, messages, timeout
+                    self.agent, self.registry, current, timeout
                 )
                 break
             except (BudgetExceeded, ContextBudgetExceeded):
@@ -100,6 +119,7 @@ class ExecutionSteps:
             run_id=run_id,
             artifacts_dir=self.sandbox.get_runs_dir(run_id),
             trusted_root=str(trusted),
+            tests_only=task.metadata.get("intent") == "test",
             test_timeout_seconds=min(
                 self.config.test_timeout_seconds, self._remaining()
             ),

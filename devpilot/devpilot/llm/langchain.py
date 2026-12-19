@@ -8,7 +8,7 @@ from langchain_core.callbacks import AsyncCallbackHandler
 
 from devpilot.llm.base import LLMClient, LLMRequestRecord, LLMResponse
 from devpilot.llm.decision_parser import parse_decision
-from devpilot.llm.protocol import SCHEMA_HINT, prepare_messages
+from devpilot.llm.protocol import SCHEMA_HINT, prepare_messages, provider_options
 
 
 class _RequestEvents(AsyncCallbackHandler):
@@ -36,7 +36,7 @@ class LangChainLLMClient(LLMClient):
                 base_url=config.base_url,
                 # Preserve the existing Chat Completions wire contract. ChatOpenAI
                 # otherwise renames max_tokens to max_completion_tokens.
-                extra_body={"max_tokens": config.max_tokens},
+                extra_body={"max_tokens": config.max_tokens, **provider_options(config)},
                 temperature=config.temperature, max_retries=0,
                 use_responses_api=False, streaming=False,
             )

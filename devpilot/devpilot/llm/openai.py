@@ -16,7 +16,7 @@ from devpilot.llm.base import (
 )
 from devpilot.llm.config import LLMConfig
 from devpilot.llm.decision_parser import parse_decision
-from devpilot.llm.protocol import SCHEMA_HINT, prepare_messages
+from devpilot.llm.protocol import SCHEMA_HINT, prepare_messages, provider_options
 
 
 class OpenAIClient(LLMClient):
@@ -50,6 +50,8 @@ class OpenAIClient(LLMClient):
             "temperature": self._config.temperature,
         }
 
+        if options := provider_options(self._config):
+            kwargs["extra_body"] = options
         start = time.monotonic()
         record = LLMRequestRecord(request_id=uuid.uuid4().hex, model=self._config.model)
         self.last_request = record

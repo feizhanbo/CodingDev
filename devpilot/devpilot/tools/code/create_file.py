@@ -45,7 +45,7 @@ constraints:
         guard = PathGuard(ctx.workspace_root)
         try:
             resolved = guard.validate_path(inp.path)
-            validate_write(Path(ctx.workspace_root), inp.path, ctx.trusted_root)
+            validate_write(Path(ctx.workspace_root), inp.path, ctx.trusted_root, ctx.tests_only)
         except PermissionError as exc:
             return ToolResult(
                 success=False,

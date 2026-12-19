@@ -170,7 +170,8 @@ class LangGraphAgentRunner(RuntimeLifecycle):
             if receipt is None:
                 return None
             attempt = self.attempts_in_turn + 1
-            expected = digest({"messages": [m.model_dump() for m in messages],
+            current_messages = self._attempt_messages(messages, attempt)
+            expected = digest({"messages": [m.model_dump() for m in current_messages],
                                "attempt": attempt, "request_count": number})
             if receipt.identity != expected or attempt > 3:
                 raise ManualRecoveryRequired("Model receipt does not match interrupted turn")

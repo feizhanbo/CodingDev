@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -149,6 +150,7 @@ def create_app(settings=None):
         return {
             "model": settings.model,
             "configured": bool(settings.api_key),
+            "nl_enabled": settings.nl_enabled,
             "endpoint_configured": bool(settings.base_url),
             "max_steps": settings.max_steps,
             "max_run_seconds": settings.max_run_seconds,
@@ -265,6 +267,18 @@ def create_app(settings=None):
 
     @app.post("/api/jobs", status_code=202)
     def start(body: StartRequest):
+        return submit(body)
+
+    def enqueue(draft, metadata, reserve):
+        body = StartRequest(title=draft.title, description=draft.description,
+                            acceptance_criteria=draft.acceptance_criteria)
+        return submit(body, metadata, draft.constraints + draft.assumptions, reserve)
+
+    if settings.nl_enabled:
+        from devpilot.web.conversations import register
+        register(app, settings, enqueue, get_job)
+
+    def submit(body, metadata=None, constraints=None, reserve=None):
         if not body.smoke and not settings.api_key:
             raise HTTPException(400, "请先在服务端 .env 中配置模型 API Key")
         if body.issue_id and body.issue_id not in {t["id"] for t in tasks()}:
@@ -303,6 +317,8 @@ def create_app(settings=None):
                     "acceptance_criteria": body.acceptance_criteria,
                     "constraints": [],
                 }
+                if metadata:
+                    task.update(metadata=metadata, constraints=constraints)
                 revision = subprocess.run(
                     ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
                 ).stdout.strip()
@@ -324,6 +340,8 @@ def create_app(settings=None):
                     "created_at": datetime.now(UTC).isoformat(),
                     "run_id": None,
                 }
+                if reserve:
+                    reserve(jid)
                 return launch(job)
         except BlockingIOError as exc:
             raise HTTPException(409, "任务启动中") from exc
@@ -379,8 +397,27 @@ def create_app(settings=None):
 
     @app.get("/api/jobs/{job_id}/diff")
     def diff(job_id: str):
-        p = artifact(get_job(job_id), "final.diff")
-        return {"diff": redact(p.read_text(encoding="utf-8") if p else "", (settings.api_key,))}
+        job = get_job(job_id)
+        p = artifact(job, "final.diff")
+        if p:
+            return {"diff": redact(p.read_text(encoding="utf-8"), (settings.api_key,))}
+        manifest = artifact(job, "trusted/manifest.json")
+        if job["status"] != "failed" or not manifest:
+            return {"diff": ""}
+
+        from devpilot.verification.evidence import materialize_candidate
+
+        repo = Path(settings.workspace_root).resolve() / job["run_id"] / "repo"
+        baseline = manifest.parent / "baseline"
+        try:
+            for path in (repo, baseline):
+                if not path.is_dir() or path.resolve() != path:
+                    raise ValueError("Invalid snapshot path")
+            with tempfile.TemporaryDirectory() as tmp:
+                _, patch, _ = materialize_candidate(repo, manifest.parent, Path(tmp))
+            return {"diff": redact(patch, (settings.api_key,)), "diagnostic": True}
+        except (OSError, ValueError, RuntimeError, KeyError):
+            return {"diff": "", "unavailable": True}
 
     @app.post("/api/jobs/{job_id}/compare")
     def compare(job_id: str):

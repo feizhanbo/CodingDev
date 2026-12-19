@@ -90,6 +90,21 @@ class ContextBuilder:
 
         # 5. Phase-specific instruction
         phase_instruction = self._get_phase_instruction(state.phase)
+        if state.phase == "planning" and state.plan is not None:
+            phase_instruction = (
+                "A plan is already recorded. Take the next concrete action now. "
+                "Use code.apply_patch or code.create_file. If essential source or test "
+                "fixture definitions are missing, inspect them before editing."
+            )
+        if state.phase == "implementing" and state.task.metadata.get("conversation_id"):
+            from devpilot.verification.verifier import requires_tests
+
+            if any(requires_tests(c) for c in state.task.acceptance_criteria):
+                phase_instruction += (
+                    " New tests are mandatory. Before test.run, use code.create_file to "
+                    "add a new tests/test_*.py module covering the requested behavior, "
+                    "unless already created. Do not modify baseline tests."
+                )
         if phase_instruction:
             messages.append(LLMMessage(role="user", content=phase_instruction))
 

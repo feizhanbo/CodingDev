@@ -193,3 +193,15 @@ class TestPhaseInstructions:
         cb = ContextBuilder(RuntimeConfig(), registry)
         messages = cb.build(_make_state("implementing"), "/workspace")
         assert any("Implement the changes" in m.content for m in messages)
+
+
+def test_existing_plan_requests_action(registry):
+    from devpilot.domain.plan import ImplementationPlan
+
+    cb = ContextBuilder(RuntimeConfig(), registry)
+    state = _make_state("planning")
+    assert "plan_update" in cb.build(state, "/workspace")[-1].content
+    state.plan = ImplementationPlan(goal="Implement", steps=[])
+    instruction = cb.build(state, "/workspace")[-1].content
+    assert "code.apply_patch" in instruction
+    assert "plan_update" not in instruction

@@ -53,12 +53,17 @@ constraints:
                 data={"modified_files": []},
             )
 
+        if not patch_text.endswith("\n"):
+            patch_text += "\n"
+        if ctx.tests_only and any(line.startswith(("rename ", "copy ", "similarity "))
+                                  for line in patch_text.splitlines()):
+            return ToolResult(success=False, error="Test tasks cannot move files")
         paths = _extract_paths(patch_text)
         guard = PathGuard(ctx.workspace_root)
         for p in paths:
             try:
                 guard.validate_path(p)
-                validate_write(Path(ctx.workspace_root), p, ctx.trusted_root)
+                validate_write(Path(ctx.workspace_root), p, ctx.trusted_root, ctx.tests_only)
             except PermissionError as exc:
                 return ToolResult(
                     success=False,
@@ -71,7 +76,8 @@ constraints:
             raise ValueError("patch_content_limit_exceeded: complete patch required")
         # Ask Git for its authoritative target paths, including binary changes.
         stat = await _run_git(
-            ["git", "apply", "--numstat", "-z", "-"], cwd=ctx.workspace_root, stdin=patch_bytes
+            ["git", "apply", "--recount", "--numstat", "-z", "-"],
+            cwd=ctx.workspace_root, stdin=patch_bytes,
         )
         if stat.returncode:
             return ToolResult(success=False, error=stat.stderr, data={"modified_files": []})
@@ -84,7 +90,7 @@ constraints:
         original_bytes = 0
         for target in targets:
             resolved = guard.validate_path(target)
-            validate_write(Path(ctx.workspace_root), target, ctx.trusted_root)
+            validate_write(Path(ctx.workspace_root), target, ctx.trusted_root, ctx.tests_only)
             original_bytes += resolved.stat().st_size if resolved.exists() else 0
             if original_bytes > ctx.max_output_bytes:
                 raise ValueError("patch_content_limit_exceeded: complete rollback content required")
@@ -92,7 +98,7 @@ constraints:
         last_error = "patch failed"
         try:
             for options in ([], ["--unidiff-zero"], ["--unidiff-zero", "--ignore-space-change"]):
-                command = ["git", "apply", *options]
+                command = ["git", "apply", "--recount", *options]
                 check = await _run_git(
                     [*command, "--check", "-"], cwd=ctx.workspace_root, stdin=patch_bytes
                 )

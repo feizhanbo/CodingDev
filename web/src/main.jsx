@@ -1,3 +1,4 @@
+import Conversation from "./Conversation";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -66,7 +67,7 @@ function App() {
     [refreshKey, setRefreshKey] = useState(0),
     [job, setJob] = useState(null),
     [events, setEvents] = useState([]),
-    [diff, setDiff] = useState(""),
+    [diffInfo, setDiff] = useState({}),
     [tab, setTab] = useState("verification"),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -88,6 +89,8 @@ function App() {
         setTasks(t);
         setEnv(e);
         setJobs(j);
+        const running = j.find((item) => ["queued", "running"].includes(item.status));
+        if (running && !jobId && !selection.current) choose(running.job_id);
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -105,16 +108,17 @@ function App() {
     cursor.current = 0;
     setEvents([]);
     setJob(null);
-    setDiff("");
+    setDiff({});
     let alive = true;
     let timer;
     const poll = async () => {
       try {
-        const [j, e, d] = await Promise.all([
+        const [j, e] = await Promise.all([
           api("/jobs/" + jobId),
           api("/jobs/" + jobId + "/events?offset=" + cursor.current),
-          api("/jobs/" + jobId + "/diff"),
         ]);
+        const running = ["queued", "running"].includes(j.status);
+        const d = running ? {} : await api("/jobs/" + jobId + "/diff");
         if (!alive) return;
         setJob(j);
         setSelected(
@@ -127,9 +131,9 @@ function App() {
         setError("");
         setEvents((old) => [...old, ...e.events]);
         cursor.current = e.offset;
-        setDiff(d.diff);
+        setDiff(d);
         refresh();
-        if (["queued", "running"].includes(j.status) || e.events.length === 500)
+        if (running || e.events.length === 500)
           timer = setTimeout(poll, 1000);
       } catch (e) {
         if (alive) {
@@ -234,9 +238,23 @@ function App() {
     active = jobs.some((j) => ["queued", "running"].includes(j.status)),
     visible = replay ? events.slice(0, position) : events,
     result = job?.result,
+    verifiedComparison =
+      result?.status === "completed" &&
+      job.comparison?.source === "verified_snapshot" &&
+      job.comparison.run_id === result.run_id &&
+      result.verification?.candidate_sha256 &&
+      job.comparison.candidate_sha256 === result.verification.candidate_sha256,
     coverage =
+      (verifiedComparison && job.comparison.acceptance_coverage) ||
       job?.evaluation?.acceptance_coverage || result?.acceptance_coverage || [],
+    diff = diffInfo.diff,
     evaluation = job?.evaluation;
+  const requests = Array.isArray(job?.requests) ? job.requests : [];
+  const reported = requests.filter((r) => Number.isFinite(r.total_tokens));
+  const tokenUsage = evaluation?.token_usage ?? (reported.length
+    ? reported.reduce((sum, r) => sum + r.total_tokens, 0) +
+      (reported.length < requests.length ? `（部分，${reported.length}/${requests.length} 次）` : "")
+    : job?.mode === "smoke" ? "不适用" : "未获取");
   const latestPhase = [...visible]
     .reverse()
     .find((e) => e.data?.to || e.data?.phase);
@@ -359,6 +377,7 @@ function App() {
             <button onClick={() => setError("")}>关闭</button>
           </div>
         )}
+        {env.nl_enabled && <Conversation api={api} post={post} active={active} linked={job?.task?.metadata?.conversation_id} onJob={(id)=>{choose(id);refresh();}}/>}
         <div className="metrics">
           <Metric
             icon={<GitBranch size={19} />}
@@ -381,7 +400,7 @@ function App() {
           <Metric
             icon={<Clock size={19} />}
             label="运行状态"
-            value={job ? statusLabel[job.status] : "等待任务"}
+            value={job ? statusLabel[job.status] : active ? "正在执行" : "等待任务"}
             detail={
               result
                 ? `${result.total_steps} 步 · ${(result.duration_ms / 1000).toFixed(1)} 秒`
@@ -392,11 +411,11 @@ function App() {
             icon={<CheckCircle2 size={19} />}
             label="验收覆盖"
             value={
-              result
+              coverage.length
                 ? `${coverage.filter((c) => c.status === "verified").length} / ${coverage.length}`
                 : "—"
             }
-            detail="仅计入有确定性证据的条件"
+            detail={verifiedComparison ? "含已验证快照的业务对比" : "仅计入有确定性证据的条件"}
           />
         </div>
         <div className="workgrid">
@@ -421,7 +440,7 @@ function App() {
                 setJobId(null);
                 setJob(null);
                 setEvents([]);
-                setDiff("");
+                setDiff({});
               }}
             >
               {tasks.map((t) => (
@@ -487,7 +506,7 @@ function App() {
               </div>
               <button
                 className="primary"
-                disabled={busy || active || selected === "smoke"}
+                disabled={busy || active || selected === "smoke" || !!job?.task?.metadata?.conversation_id}
                 onClick={() => start()}
               >
                 <Play size={16} />
@@ -650,9 +669,16 @@ function App() {
                     <strong>{result?.status || "等待执行"}</strong>
                   </div>
                   <div>
-                    <small>独立隐藏验收</small>
+                    <small>综合评测</small>
                     <strong>
                       {evaluation?.evaluation_status ||
+                        (job?.mode === "smoke" ? "不适用" : "尚未评测")}
+                    </strong>
+                  </div>
+                  <div>
+                    <small>独立隐藏验收</small>
+                    <strong>
+                      {evaluation?.verification?.hidden?.status ||
                         (job?.mode === "smoke" ? "不适用" : "尚未评测")}
                     </strong>
                   </div>
@@ -676,7 +702,7 @@ function App() {
                   </div>
                   <div>
                     <small>Token 用量</small>
-                    <strong>{evaluation?.token_usage ?? "未获取"}</strong>
+                    <strong>{tokenUsage}</strong>
                   </div>
                 </div>
               </div>
@@ -708,7 +734,7 @@ function App() {
                     </div>
                   ))
                 ) : (
-                  <p>运行完成后，这里展示逐条验收覆盖和结果。</p>
+                  <p>{result ? "本次运行没有逐条验收记录。" : "运行完成后，这里展示逐条验收覆盖和结果。"}</p>
                 )}
                 <details>
                   <summary>查看原始验证证据</summary>
@@ -722,7 +748,9 @@ function App() {
             <div className="diff">
               <div className="code-heading">
                 <FileCode2 size={15} />
-                final.diff <span>来自当前运行产物</span>
+                {diffInfo.diagnostic ? "工作区诊断差异（未验证）" :
+                  diffInfo.unavailable ? "诊断差异不可用" :
+                  <>final.diff <span>来自当前运行产物</span></>}
               </div>
               <pre>
                 {diff
@@ -741,7 +769,7 @@ function App() {
                         {line || " "}
                       </div>
                     ))
-                  : "暂无代码差异。运行任务后查看实际修改。"}
+                  : diffInfo.unavailable ? "无法安全读取工作区或基线。" : "暂无代码差异。"}
               </pre>
             </div>
           ) : (

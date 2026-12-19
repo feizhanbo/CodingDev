@@ -31,3 +31,12 @@ def prepare_messages(messages, tools, config):
     if sum(len(m["content"]) for m in prepared) > config.max_context_chars:
         raise ContextBudgetExceeded("context_budget_exceeded")
     return prepared
+
+def provider_options(config):
+    """Reserve the response budget for JSON decisions on DeepSeek's V4 API."""
+    from urllib.parse import urlparse
+
+    if (urlparse(config.base_url or "").hostname == "api.deepseek.com"
+            and config.model.startswith("deepseek-v4-")):
+        return {"thinking": {"type": "disabled"}}
+    return {}

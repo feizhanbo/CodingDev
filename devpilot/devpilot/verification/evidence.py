@@ -86,7 +86,11 @@ def read_manifest(trusted: Path) -> dict:
     return json.loads((trusted / "manifest.json").read_text(encoding="utf-8"))
 
 
-def validate_write(repo: Path, relative: str, trusted: str | None) -> None:
+def validate_write(repo: Path, relative: str, trusted: str | None, tests_only=False) -> None:
+    if tests_only:
+        target = (repo / relative).resolve().relative_to(repo.resolve())
+        if target.parts[:1] != ("tests",) or not is_test(target.as_posix()):
+            raise PermissionError("Test task may only add test modules under tests/")
     path = Path(relative)
     if path.name.lower() in CONFIG_NAMES:
         raise PermissionError(f"Protected test configuration: {relative}")

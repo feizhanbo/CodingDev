@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 import time
@@ -190,8 +191,9 @@ class TaskVerifier:
                     "result": added.model_dump(),
                 }
             )
-        criteria = " ".join(task.acceptance_criteria).lower()
-        if any(term in criteria for term in ("add tests", "新增测试", "新增回归测试")):
+        if task.metadata.get("intent") == "test" or any(
+            requires_tests(text) for text in task.acceptance_criteria
+        ):
             checks.append(
                 {
                     "name": "required_new_tests",
@@ -309,13 +311,32 @@ class TaskVerifier:
         }
 
 
+def requires_tests(text: str) -> bool:
+    """Detect positive test requirements separately from proof of scenario coverage."""
+    if re.search(
+        r"(无需|不必|不要|禁止|不允许|不需要|不应|do not|don't|no need to)"
+        r"\s*(?:新增|添加|补充|add|write)", text, re.I,
+    ):
+        return False
+    return bool(re.search(
+        r"(?:新增|添加|补充|编写)(?:接口|单元|集成|回归|自动化|API)?测试"
+        r"|\b(?:add|write) (?:new )?(?:api |unit |integration |regression )?tests?\b",
+        text, re.I,
+    ))
+
+
 def coverage_for(task: DevelopmentTask, checks: list[dict]) -> list[dict]:
     by_name = {c["name"]: c for c in checks}
     coverage = []
     for index, criterion in enumerate(task.acceptance_criteria):
         mapped = (
             ["required_new_tests"]
-            if any(term in criterion.lower() for term in ("add tests", "新增测试", "新增回归测试"))
+            if requires_tests(criterion) and re.fullmatch(
+                r"(?:必须)?(?:新增|添加|补充|编写)(?:接口|单元|集成|回归|自动化|API)?测试[。.]?"
+                r"|(?:must )?(?:add|write) (?:new )?"
+                r"(?:api |unit |integration |regression )?tests?\.?",
+                criterion.strip(), re.I,
+            )
             else []
         )
         available = [by_name[name] for name in mapped if name in by_name]

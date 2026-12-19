@@ -8,7 +8,9 @@ from devpilot.llm.config import LLMConfig
 
 
 class TestLLMConfig:
-    def test_default_values(self) -> None:
+    def test_default_values(self, monkeypatch) -> None:
+        for field in LLMConfig.model_fields:
+            monkeypatch.delenv("DEVPILOT_" + field.upper(), raising=False)
         config = LLMConfig(_env_file=None)
         assert config.model == "gpt-4o"
         assert config.api_key == ""
@@ -42,3 +44,12 @@ class TestLLMConfig:
         assert config.api_key == "sk-x"
         assert config.max_tokens == 1024
         assert config.temperature == 0.5
+
+
+def test_deepseek_options_are_scoped():
+    from devpilot.llm.protocol import provider_options
+
+    config = LLMConfig(model="deepseek-v4-flash", base_url="https://api.deepseek.com/v1")
+    assert provider_options(config) == {"thinking": {"type": "disabled"}}
+    assert not provider_options(config.model_copy(update={"base_url": "https://example.org"}))
+    assert not provider_options(config.model_copy(update={"model": "other"}))

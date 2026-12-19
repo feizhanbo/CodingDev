@@ -34,6 +34,10 @@ CRITICAL RULES:
 - In implementing phase, use code.apply_patch to modify files. Do NOT keep reading.
 - code.apply_patch requires a unified diff. Generate the diff based on
   the file content you already read.
+  Patch one file per action. Include --- a/path and +++ b/path headers and numeric
+  hunk ranges like @@ -12,2 +12,3 @@. Prefix context lines with a space.
+  Inspect an existing test for fixture usage before writing tests with code.create_file.
+  Return JSON only with escaped newlines.
 
 LAYERED ARCHITECTURE RULES:
 ShopFlow uses a strict layered architecture: API -> Service -> Repository -> DB.

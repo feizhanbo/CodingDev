@@ -132,3 +132,11 @@ class TestCreateFile:
         )
         assert result.success
         assert (git_repo / "sub" / "deep" / "file.py").is_file()
+
+
+async def test_recount_patch_without_final_newline(git_repo):
+    _write(git_repo / "sample.py", "old\n")
+    patch = "--- a/sample.py\n+++ b/sample.py\n@@ -1,3 +1,3 @@\n-old\n+new"
+    result = await ApplyPatch().execute(ApplyPatch.input_model(patch=patch), _ctx(str(git_repo)))
+    assert result.success
+    assert (git_repo / "sample.py").read_text() == "new\n"

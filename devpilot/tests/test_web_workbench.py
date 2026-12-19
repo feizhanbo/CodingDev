@@ -340,3 +340,24 @@ def test_explicit_python_overrides_shopflow_default(tmp_path, monkeypatch):
     assert server.workbench_settings().test_python == str(python)
     monkeypatch.setenv("DEVPILOT_TEST_PYTHON", sys.executable)
     assert server.workbench_settings().test_python == sys.executable
+
+
+def test_failed_run_diagnostic_diff(tmp_path):
+    from devpilot.verification.evidence import capture_snapshot
+
+    client, jobs = client_for(tmp_path)
+    jid, rid = "e" * 32, "run_12345678"
+    save(jobs / (jid + ".json"), {"job_id": jid, "status": "failed", "run_id": rid})
+    repo = tmp_path / "workspaces" / rid / "repo"
+    repo.mkdir(parents=True)
+    source = repo / "app.py"
+    source.write_text("x = 1\n")
+    run = tmp_path / "runs" / rid
+    capture_snapshot(repo, run)
+    source.write_text("x = 2\n")
+    url = f"/api/jobs/{jid}/diff"
+    result = client.get(url).json()
+    assert result["diagnostic"] and "+x = 2" in result["diff"]
+    assert not (run / "final.diff").exists()
+    (run / "final.diff").write_text("saved")
+    assert client.get(url).json() == {"diff": "saved"}

@@ -1028,3 +1028,16 @@ button:hover:not(:disabled) {
 .orders-table th:last-child {
   text-align: right;
 }
+
+.conversation { margin: 0 0 20px; }
+.conversation .dialog { display:grid; gap:14px; padding:20px; font-size:13px; line-height:1.65; }
+.conversation .bubble { white-space:pre-wrap; overflow-wrap:anywhere; max-height:300px; overflow:auto; }
+.conversation .user { background:#eff5ff; padding:12px 16px; border-radius:8px; }
+.conversation b { display:block; color:#2851ab; }
+.conversation small, .conversation code { color:#536581; overflow-wrap:anywhere; }
+.conversation .send { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.conversation textarea { width:100%; padding:10px; resize:vertical; border:1px solid #d6dfed; border-radius:6px; font:inherit; }
+.conversation fieldset { min-width:0; border:1px solid #d6dfed; padding:16px; border-radius:8px; }
+.conversation label { display:block; margin-bottom:10px; }
+.conversation button { margin-left:6px; white-space:nowrap; }
+.conversation [role=alert] { color:#b53b32; }

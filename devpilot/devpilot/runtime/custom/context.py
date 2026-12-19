@@ -66,7 +66,9 @@ class ContextBuilder:
         self.max_context_chars = config.max_context_chars
         self.reserved_chars = 0
 
-    def build(self, state: DevPilotState, workspace_path: str) -> list[LLMMessage]:
+    def build(
+        self, state: DevPilotState, workspace_path: str, *, requests_left: int | None = None
+    ) -> list[LLMMessage]:
         """Build context messages for LLM based on current state."""
         messages: list[LLMMessage] = []
 
@@ -90,6 +92,21 @@ class ContextBuilder:
 
         # 5. Phase-specific instruction
         phase_instruction = self._get_phase_instruction(state.phase)
+        if state.plan and state.phase in {"understanding", "exploring", "planning"}:
+            phase_instruction = "Plan recorded. Execute the next concrete tool action now."
+        if state.observations:
+            last = state.observations[-1]
+            if last.name == "code.apply_patch" and not last.success:
+                phase_instruction = (
+                    "Patch rejected. Verify the actual target lines with a focused range read. "
+                    "Skip changes already present. Do not repeat the rejected hunk."
+                )
+        if requests_left is not None and requests_left <= 6:
+            phase_instruction += (
+                f" Only {requests_left} model calls remain including this one. "
+                "Avoid further planning. Complete required edits and tests now. "
+                "Reserve a call for finish after successful tests."
+            )
         if phase_instruction:
             messages.append(LLMMessage(role="user", content=phase_instruction))
 
@@ -391,10 +408,18 @@ class ContextBuilder:
             content_text = data.get("content", "")
             path = data.get("path", "")
             start = data.get("start_line", 1)
-            return self._truncate(
-                f"[{path} lines {start}-{data.get('end_line', '?')}]\n{content_text}",
-                2000,
-            )
+            # Never advertise an omitted tail as visible source. Keep complete
+            # numbered lines and tell the agent where to resume its range read.
+            if len(content_text) > 6000:
+                excerpt = content_text[:6000].rsplit("\n", 1)[0]
+                if "\n" not in content_text[:6000]:
+                    return f"[{path} line {start} truncated]\n{excerpt}…"
+                end = start + excerpt.count("\n")
+                return (
+                    f"[{path} lines {start}-{end}]\n{excerpt}\n"
+                    f"[truncated: read remaining lines with start_line={end + 1}]"
+                )
+            return f"[{path} lines {start}-{data.get('end_line', '?')}]\n{content_text}"
 
         if name == "code.apply_patch":
             files = data.get("modified_files", [])

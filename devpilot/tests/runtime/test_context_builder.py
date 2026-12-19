@@ -193,3 +193,21 @@ class TestPhaseInstructions:
         cb = ContextBuilder(RuntimeConfig(), registry)
         messages = cb.build(_make_state("implementing"), "/workspace")
         assert any("Implement the changes" in m.content for m in messages)
+
+
+def test_range_and_patch_recovery_guidance(registry):
+    builder = ContextBuilder(RuntimeConfig(), registry)
+    obs = _make_obs(1)
+    obs.data = {
+        "path": "src.py",
+        "start_line": 5,
+        "end_line": 104,
+        "content": "\n".join(["a" * 99] * 100),
+    }
+    obs2 = _make_obs(2, "code.apply_patch")
+    obs2.success = False
+    messages = builder.build(_make_state("implementing", [obs, obs2]), ".", requests_left=3)
+    assert "lines 5-64" in messages[-2].content
+    assert "start_line=65" in messages[-2].content
+    assert "Patch rejected" in messages[-1].content
+    assert "3 model calls remain" in messages[-1].content

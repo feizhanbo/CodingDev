@@ -66,10 +66,25 @@ constraints:
                     data={"modified_files": []},
                 )
 
+        if not patch_text.endswith("\n"):
+            patch_text += "\n"
         patch_bytes = patch_text.encode("utf-8")
+        # Recount only unambiguous single-file text diffs. Use the same parser
+        # for target authorization, dry run and application.
+        headers = patch_text.splitlines()
+        recount = (
+            sum(line.startswith("--- ") for line in headers) == 1
+            and sum(line.startswith("+++ ") for line in headers) == 1
+            and not any(
+                line.startswith(("diff --git ", "GIT binary patch")) for line in headers[1:]
+            )
+        )
+        flags = ["--recount"] if recount else []
         # Ask Git for its authoritative target paths, including binary changes.
         stat = await _run_git(
-            ["git", "apply", "--numstat", "-z", "-"], cwd=ctx.workspace_root, stdin=patch_bytes
+            ["git", "apply", *flags, "--numstat", "-z", "-"],
+            cwd=ctx.workspace_root,
+            stdin=patch_bytes,
         )
         if stat.returncode:
             return ToolResult(success=False, error=stat.stderr, data={"modified_files": []})
@@ -86,7 +101,7 @@ constraints:
         last_error = "patch failed"
         try:
             for options in ([], ["--unidiff-zero"], ["--unidiff-zero", "--ignore-space-change"]):
-                command = ["git", "apply", *options]
+                command = ["git", "apply", *flags, *options]
                 check = await _run_git(
                     [*command, "--check", "-"], cwd=ctx.workspace_root, stdin=patch_bytes
                 )

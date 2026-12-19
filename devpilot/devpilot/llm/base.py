@@ -42,6 +42,10 @@ class LLMRequestRecord(BaseModel):
     latency_ms: int = 0
     status: Literal["success", "api_error", "parse_error"] = "api_error"
     error_type: str | None = None
+    finish_reason: str | None = None
+    content_chars: int | None = None
+    parse_issue: str | None = None
+    parse_recovery: str | None = None
 
 
 class LLMClient(ABC):

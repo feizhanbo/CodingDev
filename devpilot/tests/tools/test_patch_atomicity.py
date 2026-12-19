@@ -29,3 +29,12 @@ async def test_crlf_file_accepts_lf_patch_without_normalizing_other_lines(git_re
     assert result.success, result.error
     assert b"value = 2" in path.read_bytes()
     assert b"untouched = 1\r\n" in path.read_bytes()
+
+
+async def test_recount_single_file_and_missing_terminal_newline(git_repo):
+    patch = "--- a/app.py\n+++ b/app.py\n@@ -1,7 +1,8 @@\n-x = 1\n+x = 77\n y = 2"
+    result = await ApplyPatch().execute(
+        ApplyPatchInput(patch=patch), ToolContext(workspace_root=str(git_repo), run_id="recount")
+    )
+    assert result.success, result.error
+    assert (git_repo / "app.py").read_text().startswith("x = 77\ny = 2")

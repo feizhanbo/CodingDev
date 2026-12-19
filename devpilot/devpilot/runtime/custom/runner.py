@@ -18,7 +18,8 @@ from devpilot.domain.decision import AgentDecision, FinishIntent
 from devpilot.domain.result import AgentRunResult
 from devpilot.domain.state import DevPilotState, Observation
 from devpilot.domain.task import DevelopmentTask
-from devpilot.llm.base import ContextBudgetExceeded
+from devpilot.llm.base import ContextBudgetExceeded, LLMMessage
+from devpilot.llm.openai import DecisionError
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.runtime.custom.context import ContextBuilder
 from devpilot.runtime.custom.loop_guard import (
@@ -318,7 +319,11 @@ class CustomAgentRunner:
                     raise GuardrailViolation("workspace_max_bytes")
                 self.loop_guard.check_max_steps(state)
 
-                messages = self.context_builder.build(state, workspace_path)
+                messages = self.context_builder.build(
+                    state,
+                    workspace_path,
+                    requests_left=self.config.max_llm_requests - self.request_count,
+                )
                 block = (
                     self.context_builder.append_skill(messages, state, session, self.skill_manager)
                     if session.document
@@ -328,14 +333,15 @@ class CustomAgentRunner:
                 decision = None
                 if self.attempts_in_turn >= 3:
                     raise BudgetExceeded("interrupted_model_retries_exhausted")
+                retry_note = None
                 for _attempt in range(self.attempts_in_turn, 3):
+                    self.agent.last_request = None
                     try:
                         if self.request_count >= self.config.max_llm_requests:
                             raise BudgetExceeded("max_llm_requests")
                         self._remaining()
                         self.request_count += 1
                         self.attempts_in_turn = _attempt + 1
-                        self.agent.last_request = None
                         if block:
                             self.skill_record.injections += bool(block.text)
                             self.skill_record.characters += len(block.text)
@@ -351,7 +357,20 @@ class CustomAgentRunner:
                             )
                         self._checkpoint(state, "llm_inflight")
                         timeout = min(self.config.llm_timeout_seconds, self._remaining())
-                        decision = await asyncio.wait_for(self.agent.decide(messages), timeout)
+                        attempt_messages = messages
+                        if retry_note and (
+                            sum(len(m.content) for m in messages)
+                            + len(retry_note)
+                            + self.context_builder.reserved_chars
+                            <= self.config.max_context_chars
+                        ):
+                            attempt_messages = [
+                                *messages,
+                                LLMMessage(role="user", content=retry_note),
+                            ]
+                        decision = await asyncio.wait_for(
+                            self.agent.decide(attempt_messages), timeout
+                        )
                         decision = AgentDecision.model_validate(decision.model_dump())
                         if decision.action:
                             decision.action.tool = self.registry.canonical_name(
@@ -361,6 +380,14 @@ class CustomAgentRunner:
                     except (BudgetExceeded, ContextBudgetExceeded):
                         raise
                     except Exception as exc:
+                        if isinstance(exc, DecisionError):
+                            retry_note = (
+                                "Previous response rejected. Return one short valid JSON object "
+                                "with exactly one key (action, finish or plan_update). "
+                                "Use a tool name and arguments object for action. "
+                                "For multiline patch/content use a JSON array of line strings. "
+                                "Escape double quotes and split long edits into small patches."
+                            )
                         if _attempt == 2:
                             raise
 
@@ -837,24 +864,20 @@ class CustomAgentRunner:
         old_phase = state.phase
         new_phase: str | None = None
 
-        if state.phase == "understanding" and decision.action:
-            if decision.action.tool.startswith("repo."):
+        editing = decision.action and decision.action.tool.startswith("code.")
+        if state.phase == "understanding":
+            if decision.plan_update or (
+                decision.action and decision.action.tool.startswith("repo.")
+            ):
                 new_phase = "exploring"
-
         elif state.phase == "exploring":
-            # Transition to planning if agent provides a plan or enough steps
-            if decision.plan_update or state.total_steps >= 10:
+            if decision.plan_update or editing:
+                new_phase = "implementing"
+            elif state.total_steps >= 10:
                 new_phase = "planning"
-            # If agent starts using code tools, skip to implementing
-            elif decision.action and (decision.action.tool.startswith("code.")):
-                new_phase = "implementing"
-
         elif state.phase == "planning":
-            if (
-                decision.action and (decision.action.tool.startswith("code."))
-            ) or state.total_steps >= 15:
+            if decision.plan_update or editing or state.total_steps >= 15:
                 new_phase = "implementing"
-
         elif (
             state.phase == "implementing" and decision.action and decision.action.tool == "test.run"
         ):

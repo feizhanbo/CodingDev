@@ -6,8 +6,10 @@ import json
 import time
 import uuid
 from typing import Any
+from urllib.parse import urlsplit
 
 import openai
+from pydantic import ValidationError
 
 from devpilot.domain.decision import AgentDecision
 from devpilot.llm.base import (
@@ -20,6 +22,23 @@ from devpilot.llm.base import (
 from devpilot.llm.config import LLMConfig
 
 
+class DecisionError(ValueError):
+    """A safe diagnostic code, never the model payload."""
+
+
+def _unique_object(items):
+    obj = {}
+    for key, value in items:
+        if key in obj:
+            raise DecisionError("duplicate_key")
+        obj[key] = value
+    return obj
+
+
+def _invalid_constant(value):
+    raise DecisionError("invalid_json")
+
+
 class OpenAIClient(LLMClient):
     """LLM client backed by the OpenAI-compatible API.
 
@@ -30,19 +49,20 @@ class OpenAIClient(LLMClient):
     """
 
     # Schema description appended to the first system message
-    _SCHEMA_HINT = (
-        "\n\nYou MUST respond with a JSON object matching this schema:\n"
-        '{"action": {"tool": "string", "arguments": {}}, "finish": '
-        '{"summary": "string", "risk": "low|medium|high"}, '
-        '"plan_update": {"goal": "string", "steps": [{"id": int, '
-        '"description": "string", "status": "pending|running|completed'
-        '|failed|skipped", "verification_hint": "string|null"}], '
-        '"revision": int}}\n\n'
-        "Provide exactly one of: action, finish, or plan_update.\n"
-        "Use tool names with dots (e.g. repo.search_code, code.apply_patch, "
-        "test.run, git.diff, git.status, repo.list_files, repo.read_file, "
-        "code.create_file)."
-    )
+    _SCHEMA_HINT = """
+Return ONE JSON object only. No prose, reasoning, markdown or XML.
+Choose exactly one format, for example:
+{"action":{"tool":"repo.read_file","arguments":{"path":"app/main.py"}}}
+{"finish":{"summary":"What changed and tests passed","risk":"low"}}
+{"plan_update":{"goal":"Short goal","steps":[{"id":1,"description":"Edit","status":"pending"}]}}
+Use only available tools. Use action directly once the task is clear. Plan at most once.
+Edit one file at a time. Use unified diffs with --- a/path, +++ b/path and @@ ranges.
+For multiline patch or content you may send an array of individual line strings instead of
+one escaped string. Use single quotes inside Python where possible. Never include line numbers.
+Inspect the relevant lines before editing. Preserve logic already implemented.
+Create new tests via code.create_file. Existing baseline tests are protected.
+After edits call test.run with {}. If all requirements and tests pass, return finish immediately.
+"""
 
     def __init__(self, config: LLMConfig) -> None:
         self._config = config
@@ -72,6 +92,13 @@ class OpenAIClient(LLMClient):
             "max_tokens": self._config.max_tokens,
             "temperature": self._config.temperature,
         }
+        # Request ordinary JSON responses only on DeepSeek's native V4 endpoint.
+        if urlsplit(
+            self._config.base_url or ""
+        ).hostname == "api.deepseek.com" and self._config.model.startswith(
+            ("deepseek-v4-", "deepseek-flash")
+        ):
+            kwargs["extra_body"] = {"thinking": {"type": "disabled"}}
         # Include tool descriptions in the prompt instead of as function
         # calling parameters for maximum provider compatibility.
         if tools and not any(m.content.startswith("Available tools:") for m in messages):
@@ -98,8 +125,26 @@ class OpenAIClient(LLMClient):
                 record.output_tokens = completion.usage.completion_tokens
                 record.total_tokens = completion.usage.total_tokens
             record.status = "parse_error"
-            raw_content = completion.choices[0].message.content or "{}"
-            decision = self._parse_decision(raw_content)
+            try:
+                if not completion.choices:
+                    raise DecisionError("missing_choice")
+                choice = completion.choices[0]
+                reason = choice.finish_reason
+                record.finish_reason = (
+                    reason
+                    if reason in {"stop", "length", "content_filter", "tool_calls", "function_call"}
+                    else "unknown"
+                )
+                raw_content = choice.message.content or ""
+                record.content_chars = len(raw_content)
+                if reason == "length":
+                    raise DecisionError("truncated")
+                if reason != "stop" or choice.message.refusal:
+                    raise DecisionError("unsupported_finish")
+                decision = self._parse_decision(raw_content, record)
+            except DecisionError as exc:
+                record.parse_issue = str(exc)
+                raise
             record.status = "success"
             return LLMResponse(
                 decision=decision,
@@ -115,64 +160,56 @@ class OpenAIClient(LLMClient):
             record.latency_ms = int((time.monotonic() - start) * 1000)
 
     @staticmethod
-    def _parse_decision(raw: str) -> AgentDecision:
-        """Parse AgentDecision from raw LLM output.
+    def _parse_decision(raw: str, record: LLMRequestRecord | None = None) -> AgentDecision:
+        """Accept a single complete JSON decision, optionally in one code fence."""
+        text = raw.strip().removeprefix("\ufeff").strip()
+        if text.startswith("```") and text.endswith("```"):
+            header, _, body = text.partition("\n")
+            if header.strip().lower() in {"```", "```json"}:
+                text = body.removesuffix("```").strip()
+        if not text:
+            raise DecisionError("empty_content")
 
-        Handles markdown code blocks, extra text, and multi-line JSON.
-        """
-        import logging
+        def decode(payload):
+            return json.loads(
+                payload, object_pairs_hook=_unique_object, parse_constant=_invalid_constant
+            )
 
-        text = raw.strip()
-
-        # Strip markdown code block wrappers
-        if text.startswith("```"):
-            # Remove opening ```json or ```
-            lines = text.split("\n")
-            # Find first line without ```
-            json_lines = []
-            in_block = False
-            for line in lines:
-                stripped = line.strip()
-                if stripped.startswith("```"):
-                    if in_block:
-                        # Closing block - stop
-                        break
-                    else:
-                        # Opening block - skip this line
-                        in_block = True
-                        continue
-                if in_block or not json_lines:
-                    json_lines.append(line)
-            if json_lines:
-                text = "\n".join(json_lines).strip()
-
-        # Try direct parse first
+        recovered = False
         try:
-            return AgentDecision.model_validate_json(text)
-        except Exception:
-            pass
-
-        # Try to extract the first JSON object from the text
-        start = text.find("{")
-        if start == -1:
-            logging.error("No JSON object found in LLM response")
-            raise ValueError("No JSON object found in LLM response")
-
-        # Find matching closing brace
-        depth = 0
-        end = start
-        for i in range(start, len(text)):
-            if text[i] == "{":
-                depth += 1
-            elif text[i] == "}":
-                depth -= 1
-                if depth == 0:
-                    end = i + 1
-                    break
-
-        json_str = text[start:end]
+            try:
+                obj = decode(text)
+            except json.JSONDecodeError as exc:
+                # Some providers stop after the complete nested action object.
+                # Only close its outer envelope at EOF, never invent arguments.
+                if exc.pos != len(text) or not text.endswith("}"):
+                    raise
+                obj = decode(text + "}")
+                if not isinstance(obj, dict) or set(obj) != {"action"}:
+                    raise DecisionError("invalid_json") from None
+                recovered = True
+        except DecisionError:
+            raise
+        except (ValueError, RecursionError):
+            raise DecisionError("invalid_json") from None
+        if not isinstance(obj, dict) or obj.keys() - AgentDecision.model_fields.keys():
+            raise DecisionError("invalid_envelope")
         try:
-            return AgentDecision.model_validate_json(json_str)
-        except Exception as exc:
-            logging.error("Failed to parse AgentDecision (response contents omitted)")
-            raise ValueError("Failed to parse AgentDecision") from exc
+            decision = AgentDecision.model_validate(obj)
+        except ValidationError:
+            raise DecisionError("invalid_decision") from None
+        action = decision.action
+        if action:
+            field = {
+                "code.apply_patch": "patch",
+                "code_apply_patch": "patch",
+                "code.create_file": "content",
+                "code_create_file": "content",
+            }.get(action.tool)
+            if field and isinstance(lines := action.arguments.get(field), list):
+                if not lines or not all(isinstance(line, str) for line in lines):
+                    raise DecisionError("invalid_lines")
+                action.arguments[field] = "\n".join(lines) + "\n"
+        if record is not None and recovered:
+            record.parse_recovery = "closed_action_envelope"
+        return decision

@@ -189,7 +189,8 @@ def _git_init(repo_path: Path) -> None:
     _git(repo_path, "config", "core.autocrlf", "false")
     _git(repo_path, "config", "commit.gpgsign", "false")
     _git(repo_path, "add", "-A")
-    _git(repo_path, "commit", "-m", "baseline")
+    # The immediate size scan must not race Git's transient objects/maintenance.lock.
+    _git(repo_path, "-c", "maintenance.auto=false", "commit", "-m", "baseline")
 
 
 def _git(repo: Path, *args: str) -> str:

@@ -38,3 +38,28 @@ async def test_recount_single_file_and_missing_terminal_newline(git_repo):
     )
     assert result.success, result.error
     assert (git_repo / "app.py").read_text().startswith("x = 77\ny = 2")
+
+
+async def test_bare_hunk_only_at_unique_exact_match(git_repo):
+    path = git_repo / "app.py"
+    ctx = ToolContext(workspace_root=str(git_repo), run_id="anchor")
+    patch = "--- a/app.py\n+++ b/app.py\n@@\n-x = 1\n+x = 5\n y = 2\n"
+    args = ApplyPatchInput(patch=patch)
+    for original in ("x = 11\ny = 2\n", "x = 1\ny = 2\nx = 1\ny = 2\n"):
+        path.write_text(original)
+        result = await ApplyPatch().execute(args, ctx)
+        assert not result.success
+        assert path.read_text() == original
+    path.write_text("start\nx = 1\ny = 2\nend\n")
+    result = await ApplyPatch().execute(args, ctx)
+    assert result.success, result.error
+    assert path.read_text() == "start\nx = 5\ny = 2\nend\n"
+
+
+async def test_bare_hunk_rejects_other_paths(git_repo):
+    patch = "--- a/app.py\n+++ b/other.py\n@@\n-x = 1\n+x = 5\n y = 2\n"
+    result = await ApplyPatch().execute(
+        ApplyPatchInput(patch=patch), ToolContext(workspace_root=str(git_repo), run_id="invalid")
+    )
+    assert not result.success
+    assert not (git_repo / "other.py").exists()

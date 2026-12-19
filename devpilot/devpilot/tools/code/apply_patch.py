@@ -68,6 +68,18 @@ constraints:
 
         if not patch_text.endswith("\n"):
             patch_text += "\n"
+        if "\n@@\n" in patch_text:
+            if not (
+                len(paths) == 1
+                and patch_text.startswith(f"--- a/{paths[0]}\n+++ b/{paths[0]}\n@@\n")
+                and patch_text.count("\n@@") == 1
+            ):
+                return ToolResult(success=False, error="Provide explicit unified diff ranges")
+            try:
+                patch_text = _anchor_hunk(patch_text, guard.validate_path(paths[0]))
+            except (OSError, ValueError) as exc:
+                reason = str(exc) if type(exc) is ValueError else "Cannot read patch target"
+                return ToolResult(success=False, error=reason, data={"modified_files": []})
         patch_bytes = patch_text.encode("utf-8")
         # Recount only unambiguous single-file text diffs. Use the same parser
         # for target authorization, dry run and application.
@@ -166,6 +178,26 @@ async def _modified_files(workspace_root: str) -> list[str]:
     stdout, _ = await proc.communicate()
     files = [line.strip() for line in stdout.decode(errors="replace").splitlines() if line.strip()]
     return files
+
+
+def _anchor_hunk(patch: str, path: Path) -> str:
+    """Supply a missing range only for a unique, exact whole-line preimage."""
+    header, body = patch.split("\n@@\n", 1)
+    lines = body.splitlines(keepends=True)
+    if not lines or any(line[0] not in " +-" for line in lines):
+        raise ValueError("Invalid hunk lines")
+    before = "".join(line[1:] for line in lines if line[0] != "+")
+    after = "".join(line[1:] for line in lines if line[0] != "-")
+    if not before.strip() or not after.strip():
+        raise ValueError("Missing hunk context")
+    source = "\n" + path.read_text(encoding="utf-8")
+    needle = "\n" + before
+    offset = source.find(needle)
+    if offset < 0 or source.find(needle, offset + 1) >= 0:
+        raise ValueError("Hunk requires unique matching context")
+    start = source.count("\n", 0, offset) + 1
+    old, new = before.count("\n"), after.count("\n")
+    return f"{header}\n@@ -{start},{old} +{start},{new} @@\n{body}"
 
 
 def _extract_paths(patch: str) -> list[str]:

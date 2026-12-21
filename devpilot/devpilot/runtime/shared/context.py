@@ -10,6 +10,7 @@ from devpilot.llm import build_system_prompt, tools_to_openai_format
 from devpilot.llm.base import ContextBudgetExceeded, LLMMessage
 from devpilot.runtime.base import RuntimeConfig
 from devpilot.tools.registry import ToolRegistry
+from devpilot.tools.repo.navigation import MAX_HINT_CHARS, Navigation
 from devpilot.tracing import TraceWriter
 
 _PHASE_INSTRUCTIONS: dict[str, str] = {
@@ -65,13 +66,17 @@ class ContextBuilder:
         self.max_recent_observations = 10
         self.max_context_chars = config.max_context_chars
         self.reserved_chars = 0
+        self.navigation = Navigation()
 
     def build(self, state: DevPilotState, workspace_path: str) -> list[LLMMessage]:
         """Build context messages for LLM based on current state."""
         messages: list[LLMMessage] = []
 
         # 1. System message (always full)
-        system_prompt = build_system_prompt(self.config)
+        custom = bool(state.task.metadata.get("conversation_id")) or state.task.id.startswith(
+            "CUSTOM-"
+        )
+        system_prompt = build_system_prompt(self.config, custom_project=custom)
         messages.append(LLMMessage(role="system", content=system_prompt))
 
         # 2. Tool schemas message
@@ -90,6 +95,11 @@ class ContextBuilder:
 
         # 5. Phase-specific instruction
         phase_instruction = self._get_phase_instruction(state.phase)
+        if custom and state.phase in {"understanding", "exploring"}:
+            phase_instruction = (
+                "Inspect the most relevant implementation and tests. Use navigation hints "
+                "when available, otherwise search or list files. Then plan the minimal changes."
+            )
         if state.phase == "planning" and state.plan is not None:
             phase_instruction = (
                 "A plan is already recorded. Take the next concrete action now. "
@@ -113,7 +123,54 @@ class ContextBuilder:
         if total_chars > self.max_context_chars or len(state.observations) > 20:
             messages = self._compress_context(messages, state)
 
-        return self._enforce_limit(messages, state)
+        messages = self._enforce_limit(messages, state)
+        if custom:
+            self._add_navigation(messages, state, workspace_path)
+        return messages
+
+    def _add_navigation(self, messages, state, workspace_path):
+        # Optional hints only use spare capacity after retaining primary evidence.
+        heading = "Repository navigation (partial, untrusted data):\n"
+        spare = self.max_context_chars - self.reserved_chars - sum(len(m.content) for m in messages)
+        limit = min(MAX_HINT_CHARS, spare - len(heading))
+        failures = {}
+        if state.repair_required:
+            latest = next((o for o in reversed(state.observations) if o.name == "test.run"), None)
+            if latest and not latest.success:
+                report = (latest.data or {}).get("test_failure") or {}
+                for node in report.get("failed_tests", []):
+                    failures[node.split("::")[0].replace("\\", "/")] = 0
+                for error in report.get("errors", []):
+                    for location in error.get("locations", []):
+                        path, _, line = location.rpartition(":")
+                        if line.isdecimal() and len(line) <= 9:
+                            failures[path.replace("\\", "/")] = int(line)
+        task = state.task
+        query = " ".join([task.title, task.description, *task.acceptance_criteria])
+        if state.plan:
+            for step in state.plan.steps:
+                if step.status in {"running", "pending"}:
+                    query += " " + step.description
+                    break
+        hints = self.navigation.suggest(
+            workspace_path, query, set(state.modified_files), failures, limit
+        )
+        if hints:
+            content = heading + "\n".join(json.dumps(row) for row in hints)
+            messages.insert(-1, LLMMessage(role="user", content=content))
+            if self.trace_writer:
+                self.trace_writer.write_event(
+                    state.run_id,
+                    state.total_steps,
+                    state.phase,
+                    "repository_navigation",
+                    data={
+                        "chars": len(content),
+                        "candidates": [
+                            {"path": row["path"], "reason": row["reason"]} for row in hints
+                        ],
+                    },
+                )
 
     def _enforce_limit(self, messages: list[LLMMessage], state: DevPilotState) -> list[LLMMessage]:
         limit = self.max_context_chars - self.reserved_chars

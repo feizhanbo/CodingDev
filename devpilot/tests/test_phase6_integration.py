@@ -366,3 +366,37 @@ class TestPhase6FullIntegration:
                 loop_guard=loop_guard, config=config, verifier=None,
                 trace_writer=trace_writer, metrics=metrics,
             )
+
+
+async def test_custom_project_navigation_repairs_failing_dependency(tmp_path, monkeypatch):
+    """Only select the repair path identified from the real failed test's imports."""
+    baseline = tmp_path / "baseline"
+    _setup_baseline_failing(baseline)
+    runner = _make_runner([], RuntimeConfig(), baseline, tmp_path)
+    seen = []
+
+    async def decide(self, messages, tools=None):
+        hints = next(m.content for m in messages if m.content.startswith("Repository navigation"))
+        rows = [json.loads(line) for line in hints.splitlines()[1:]]
+        seen.append(rows)
+        if len(seen) == 1:
+            return _resp_action("repo.read_file", path=rows[0]["path"])
+        if len(seen) == 2:
+            return _resp_action("code.apply_patch", patch=PATCH_MODIFY_APP)
+        if len(seen) in (3, 5):
+            return _resp_action("test.run")
+        if len(seen) == 4:
+            dependency = next(r for r in rows if r["reason"] == "dependency of test_app.py")
+            return _resp_action("code.apply_patch", patch=PATCH_FIX_APP.replace(
+                "app.py", dependency["path"]
+            ))
+        return _resp_finish()
+
+    monkeypatch.setattr(FakeLLMClient, "chat", decide)
+    task = _make_task().model_copy(update={"id": "CUSTOM-repair", "title": "app.py"})
+    result = await runner.run(task)
+    assert result.status == "completed", (result.error, seen)
+    assert len(seen) == 6
+    assert seen[3][0]["reason"] == "failed"
+    assert all(row["reason"] != "failed" for row in seen[-1])
+    assert (baseline / "app.py").read_text() == "x = 1\n"

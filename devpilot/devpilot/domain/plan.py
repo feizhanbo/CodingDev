@@ -14,6 +14,9 @@ class PlanStep(BaseModel):
     description: str
     status: Literal['pending', 'running', 'completed', 'failed', 'skipped']
     verification_hint: str | None = None
+    target: str | None = None
+    depends_on: list[int] = []
+    criteria: list[int] = []
 
     @field_validator('status', mode='before')
     @classmethod

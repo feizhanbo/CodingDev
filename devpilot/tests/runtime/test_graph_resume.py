@@ -205,3 +205,44 @@ async def test_replayed_observation_does_not_duplicate_trace(make_runner, monkey
     identities = [event["event_id"] for event in events]
     assert all(identities)
     assert len(identities) == len(set(identities))
+
+
+async def test_resume_file_plan_preserves_dependency_receipts(make_runner, monkeypatch):
+    from devpilot.domain.decision import AgentDecision
+    from devpilot.domain.plan import ImplementationPlan, PlanStep
+    from devpilot.llm.base import LLMResponse
+
+    plan = ImplementationPlan(
+        goal="Add a module and its test",
+        steps=[
+            PlanStep(id=1, description="module", target="m.py", status="pending", criteria=[1]),
+            PlanStep(
+                id=2, description="test", target="test_m.py", status="pending",
+                criteria=[2], depends_on=[1],
+            ),
+        ],
+    )
+    runner = make_runner([
+        LLMResponse(decision=AgentDecision(plan_update=plan), model="fake"),
+        helpers._resp_action("code.create_file", path="m.py", content="value=5\n"),
+        helpers._resp_action(
+            "code.create_file", path="test_m.py",
+            content="from m import value\ndef test_value(): assert value == 5\n",
+        ),
+    ])
+    original = runner._end_model_request
+
+    def crash(state, decision):
+        original(state, decision)
+        if state.progress and state.progress.writes:
+            raise Interrupted()
+
+    monkeypatch.setattr(runner, "_end_model_request", crash)
+    with pytest.raises(Interrupted):
+        await runner.run(helpers._make_task())
+    restarted = make_runner([helpers._resp_action("test.run"), helpers._resp_finish()])
+    result = await restarted.resume(run_id(runner))
+    assert result.status == "completed", result.error
+    saved = json.loads((runner.sandbox.runs_root / result.run_id / "state.json").read_text())
+    assert saved["progress"] == {"writes": {"1": 2, "2": 3}, "suite_step": 4}
+    assert restarted.agent.llm_client.call_count == 2

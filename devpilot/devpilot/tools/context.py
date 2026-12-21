@@ -18,6 +18,7 @@ class ToolContext(BaseModel):
     workspace_root: str
     run_id: str
     tests_only: bool = False
+    blocked_targets: set[str] = set()
     trusted_root: str | None = None
     artifacts_dir: str | None = None
     test_python: str | None = None

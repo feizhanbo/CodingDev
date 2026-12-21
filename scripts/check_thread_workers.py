@@ -28,7 +28,7 @@ class Model(BaseHTTPRequestHandler):
             name = json.loads(prompts[-1]["content"])[-1]["content"]
             draft = {
                 "title": name,
-                "description": name,
+                "description": "读取 values.x 并实现 double()，返回它的两倍",
                 "acceptance_criteria": ["新增测试"],
             }
             result = {"intent": "feature", "goal": name, "draft": draft}
@@ -42,11 +42,45 @@ class Model(BaseHTTPRequestHandler):
                     }
                 },
                 {
+                    "plan_update": {
+                        "goal": name,
+                        "steps": [
+                            {
+                                "id": 1,
+                                "description": "实现 double",
+                                "status": "pending",
+                                "target": f"{name}.py",
+                                "criteria": [1],
+                            },
+                            {
+                                "id": 2,
+                                "description": "新增测试",
+                                "status": "pending",
+                                "target": f"tests/test_{name}.py",
+                                "criteria": [1],
+                                "depends_on": [1],
+                            },
+                        ],
+                    }
+                },
+                {
+                    "action": {
+                        "tool": "code.create_file",
+                        "arguments": {
+                            "path": f"{name}.py",
+                            "content": "from values import x\n\ndef double(): return 2*x\n",
+                        },
+                    }
+                },
+                {
                     "action": {
                         "tool": "code.create_file",
                         "arguments": {
                             "path": f"tests/test_{name}.py",
-                            "content": f"def test_{name}(): assert 2+2 == 4\n",
+                            "content": (
+                                f"from {name} import double\nfrom values import x\n"
+                                f"def test_{name}(): assert double() == x+x\n"
+                            ),
                         },
                     }
                 },
@@ -55,7 +89,7 @@ class Model(BaseHTTPRequestHandler):
             ]
             index = self.server.counts.get(name, 0)
             self.server.counts[name] = index + 1
-            result = steps[min(index, 3)]
+            result = steps[min(index, len(steps) - 1)]
         message = {"role": "assistant", "content": json.dumps(result)}
         body = json.dumps(
             {
@@ -138,6 +172,10 @@ def pair(root, port, cross_project=False):
                 time.sleep(0.2)
             assert j["status"] == "completed", (jid, j.get("error"))
             events = client.get("/api/jobs/" + jid + "/events").json()["events"]
+            plans = [e["data"] for e in events if e["event"] == "plan_progress"]
+            assert plans[0]["steps"][1]["status"] == "blocked"
+            assert plans[1]["steps"][1]["status"] == "running"
+            assert plans[-1]["suite_step"] and all(s["write_step"] for s in plans[-1]["steps"])
             intervals.append((events[0]["timestamp"], events[-1]["timestamp"]))
             r = client.post(
                 url + "/review",

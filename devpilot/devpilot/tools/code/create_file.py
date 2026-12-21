@@ -45,6 +45,8 @@ constraints:
         guard = PathGuard(ctx.workspace_root)
         try:
             resolved = guard.validate_path(inp.path)
+            if resolved.relative_to(guard.workspace_root).as_posix() in ctx.blocked_targets:
+                raise PermissionError("Complete prerequisite plan steps before writing this file")
             validate_write(Path(ctx.workspace_root), inp.path, ctx.trusted_root, ctx.tests_only)
         except PermissionError as exc:
             return ToolResult(

@@ -9,6 +9,7 @@ from devpilot.domain.task import DevelopmentTask
 from devpilot.llm import build_system_prompt, tools_to_openai_format
 from devpilot.llm.base import ContextBudgetExceeded, LLMMessage
 from devpilot.runtime.base import RuntimeConfig
+from devpilot.runtime.shared import planning
 from devpilot.tools.registry import ToolRegistry
 from devpilot.tools.repo.navigation import MAX_HINT_CHARS, Navigation
 from devpilot.tracing import TraceWriter
@@ -106,7 +107,13 @@ class ContextBuilder:
                 "Use code.apply_patch or code.create_file. If essential source or test "
                 "fixture definitions are missing, inspect them before editing."
             )
-        if state.phase == "implementing" and state.task.metadata.get("conversation_id"):
+        if state.progress:
+            phase_instruction = (
+                planning.outstanding(state) or "Full tests passed. Review before finish"
+            ) + ". Repair any failed checks first. Never edit baseline tests."
+        if (state.phase == "implementing" or state.progress) and state.task.metadata.get(
+            "conversation_id"
+        ):
             from devpilot.verification.verifier import requires_tests
 
             if any(requires_tests(c) for c in state.task.acceptance_criteria):
@@ -149,8 +156,8 @@ class ContextBuilder:
         query = " ".join([task.title, task.description, *task.acceptance_criteria])
         if state.plan:
             for step in state.plan.steps:
-                if step.status in {"running", "pending"}:
-                    query += " " + step.description
+                if step.status == "running" or (not state.progress and step.status == "pending"):
+                    query += " " + step.description + " " + (step.target or "")
                     break
         hints = self.navigation.suggest(
             workspace_path, query, set(state.modified_files), failures, limit
@@ -239,8 +246,19 @@ class ContextBuilder:
         # Plan (always show latest, full)
         if state.plan:
             content += f"\nImplementation Plan (revision {state.plan.revision}):\n"
+            if state.progress:
+                content += "Completed means written only. Full test pass at step: "
+                content += str(state.progress.suite_step) + "\n"
+            blocked = planning.blocked_targets(state)
             for step in state.plan.steps:
                 content += f"  {step.id}. [{step.status}] {step.description}\n"
+                if state.progress:
+                    receipt = state.progress.writes.get(step.id)
+                    content += (
+                        f"      target={step.target} depends_on={step.depends_on} "
+                        f"criteria={step.criteria} write_step={receipt} "
+                        f"blocked={step.target in blocked}\n"
+                    )
                 if step.verification_hint:
                     content += f"      Verification: {step.verification_hint}\n"
 

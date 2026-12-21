@@ -5,6 +5,7 @@ import time
 
 from devpilot.domain.state import Observation
 from devpilot.llm.base import ContextBudgetExceeded, LLMMessage
+from devpilot.runtime.shared import planning
 from devpilot.runtime.shared.loop_guard import GuardrailViolation, MaxRetriesExceeded
 from devpilot.storage import tree_bytes
 from devpilot.tools.context import ToolContext
@@ -121,6 +122,7 @@ class ExecutionSteps:
             run_id=run_id,
             artifacts_dir=self.sandbox.get_runs_dir(run_id),
             trusted_root=str(trusted),
+            blocked_targets=planning.blocked_targets(state),
             tests_only=task.metadata.get("intent") == "test",
             test_timeout_seconds=min(
                 self.config.test_timeout_seconds, self._remaining()
@@ -148,25 +150,40 @@ class ExecutionSteps:
 
         return tool_result, tool_duration
 
+    def _publish_progress(self, state):
+        data = planning.snapshot(state)
+        self._emit("plan_progress", data)
+        self._trace(state.run_id, state.total_steps, state.phase, "plan_progress", data=data)
+
+    def _plan_rejected(self, state, message):
+        self._trace(
+            state.run_id, state.total_steps, state.phase, "plan_rejected", data={"reason": message}
+        )
+        self.state_manager.add_observation(
+            state,
+            Observation(
+                step_id=state.total_steps + 1,
+                source="runtime",
+                name="guardrail_feedback",
+                success=False,
+                summary=message,
+                data={"reason": "plan_incomplete", "message": message},
+            ),
+        )
+
     def plan_feedback_step(self, state, decision, plan_update_feedback):
         run_id = state.run_id
         # Handle plan update
         if decision.plan_update:
-            if state.plan is None:
-                self._trace(
-                    run_id,
-                    state.total_steps,
-                    state.phase,
-                    "plan_created",
-                )
-            else:
-                self._trace(
-                    run_id,
-                    state.total_steps,
-                    state.phase,
-                    "plan_updated",
-                )
-            state.plan = decision.plan_update
+            event = "plan_updated" if state.plan else "plan_created"
+            try:
+                planning.install(state, decision.plan_update, self.config.max_modified_files)
+            except ValueError as exc:
+                self._plan_rejected(state, str(exc))
+                return
+            self._trace(run_id, state.total_steps, state.phase, event)
+            if state.progress:
+                self._publish_progress(state)
 
             # If only plan_update (no action), still increment step
             # and try to advance phase
@@ -211,6 +228,8 @@ class ExecutionSteps:
         self.state_manager.apply_tool_result(
             state, tool_result, decision.action.tool, tool_duration
         )
+        if planning.record(state, decision.action, tool_result):
+            self._publish_progress(state)
         self._maybe_advance_phase(state, decision)
         self.metrics.record_tool_call(tool_result.success)
         if tool_result.data and "modified_files" in tool_result.data:
@@ -281,6 +300,11 @@ class ExecutionSteps:
     async def verify_step(self, state, decision, workspace_path, trusted, files, start_time):
         run_id = state.run_id
         task = state.task
+        remaining = planning.outstanding(state)
+        if remaining:
+            self._plan_rejected(state, remaining)
+            self.attempts_in_turn = 0
+            return None
         self.state_manager.request_completion(state)
 
         # Run verifier if available

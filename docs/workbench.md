@@ -73,3 +73,46 @@ shopflow-order-service/.venv/bin/python scripts/check_intake_amount.py "$CANDIDA
 ```
 
 原版预期只有无过滤用例通过。第二条命令的 CANDIDATE 优先取已通过验证的 verification-*/b 快照。检查独立于工作台验收覆盖率，仅适用于 min_amount 与 max_amount 这组接口约定。
+
+## 多文件开发计划
+
+在工作台提交涉及多个文件的自定义需求后，模型可以先检查源码，再用一次 `plan_update` 提交文件清单。运行面板的“开发计划”可以展开，查看文件、依赖步骤、对应验收条件编号和写入记录。历史回放显示当时的计划版本。没有提交文件计划的任务仍按原流程运行，旧版文字计划只作参考。
+
+例如，要求“为计价函数支持会员折扣，并补充边界测试”，有两条验收条件。模型可按下列格式提交计划，用户无需手写 JSON。
+
+```json
+{
+  "plan_update": {
+    "goal": "实现会员折扣并验证边界",
+    "steps": [
+      {
+        "id": 1,
+        "description": "更新计价函数",
+        "target": "pricing.py",
+        "depends_on": [],
+        "criteria": [1],
+        "status": "pending",
+        "verification_hint": "核对非会员价格不变"
+      },
+      {
+        "id": 2,
+        "description": "新增会员和非会员用例",
+        "target": "tests/test_discount.py",
+        "depends_on": [1],
+        "criteria": [1, 2],
+        "status": "pending",
+        "verification_hint": "覆盖折扣边界与非会员价格"
+      }
+    ]
+  }
+}
+```
+
+- 一步对应一个要写入的相对路径。只读探索不占步骤。步骤 ID 为唯一正整数，依赖必须指向排列在前面的步骤。验收条件从 1 开始编号，整个计划必须覆盖全部条件。计划文件数受单次运行修改文件上限约束。
+- 前置步骤尚未写入时，受控创建和补丁工具拒绝写入依赖文件。同一个补丁不能同时完成前置步骤和依赖步骤。可独立进行的步骤按清单顺序推荐。计划帮助安排工作，原有文件权限和基线测试保护仍然有效。未列入计划的辅助修改也会使完整测试结果失效。
+- “已写入”来自工具执行记录。模型自行填写 completed 或 skipped 无法完成步骤。每个步骤的验收条件编号描述计划覆盖范围，业务行为仍需通过独立验证和人工验收核实。
+- 调整范围时可重新提交完整计划。步骤 ID、路径、验收编号及依赖保持一致且前置记录有效时，保留原写入记录。修订后必须重新跑完整测试。无效修订保留上个有效版本，运行时把错误反馈给模型。更新计划不回滚已写入的代码。
+- 全部步骤写入后，用空参数执行 `test.run`。指定单个测试或附带筛选参数的通过结果不能代替完整测试。后续成功写入或测试失败会清除完整测试通过标记。提前请求结束会收到下一步提示，仍受请求次数与步骤预算限制。
+- 进度随运行状态和 LangGraph 检查点保存。恢复沿用原有的版本、工作区和预算校验。可在 `trace.jsonl` 中查看 `plan_progress` 和 `plan_rejected`，并在 `state.json` 中核对 `plan`、`progress.writes` 和 `progress.suite_step`。这些记录属于单次运行，跨会话续作仍以已接受的版本为准。
+
+离线复验可在 `devpilot` 目录执行 `.venv/bin/python -m pytest -q tests/test_file_plan.py tests/test_planning_flow.py tests/runtime/test_graph_resume.py`。跨项目 Worker 与浏览器测试见[项目配置指南](projects.md#接口与复验)。

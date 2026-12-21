@@ -313,3 +313,56 @@ def _make_state_with_plan(phase: str):
     )
     state.plan = _make_plan(1)
     return state
+
+
+async def test_file_plan_enforces_dependencies_and_full_test(tmp_path):
+    baseline = tmp_path / "baseline"
+    _setup_baseline(baseline)
+    plan = ImplementationPlan(
+        goal="Implement y",
+        steps=[
+            PlanStep(
+                id=1, description="Implement y", status="completed", target="app.py", criteria=[1]
+            ),
+            PlanStep(
+                id=2,
+                description="Test y",
+                status="completed",
+                target="tests/test_y.py",
+                depends_on=[1],
+                criteria=[2],
+            ),
+        ],
+    )
+    responses = [
+        _resp_action("repo.read_file", path="app.py"),
+        *_resp_with_plan("code.create_file", plan, path="tests/test_y.py", content="invalid!"),
+        _resp_finish(),
+        _resp_action("code.apply_patch", patch=PATCH_MODIFY_APP),
+        _resp_action(
+            "code.create_file",
+            path="tests/test_y.py",
+            content="from app import y\ndef test_y(): assert y == 2\n",
+        ),
+        _resp_action("test.run", target="tests/test_y.py"),
+        _resp_finish(),
+        _resp_action("test.run"),
+        _resp_finish(),
+    ]
+    runner = _make_runner(responses, RuntimeConfig(), baseline, tmp_path)
+    task = _make_task().model_copy(update={"id": "CUSTOM-plan"})
+    result = await runner.run(task)
+    runs = tmp_path / "runs" / result.run_id
+    events = _read_trace_events(runs)
+    assert result.status == "completed", result.error
+    history = [e["data"] for e in events if e["event"] == "plan_progress"]
+    assert history[0]["steps"][1]["status"] == "blocked"
+    assert history[1]["steps"][1]["status"] == "running"
+    assert history[2]["steps"][1]["write_step"]
+    assert history[-2]["suite_step"] is None
+    assert history[-1]["suite_step"]
+    assert sum(e["event"] == "plan_rejected" for e in events) == 2
+    assert sum(e["event"] == "verifier_started" for e in events) == 1
+    saved = json.loads((runs / "state.json").read_text())
+    assert saved["progress"]["suite_step"] == history[-1]["suite_step"]
+    assert not (baseline / "tests/test_y.py").exists()

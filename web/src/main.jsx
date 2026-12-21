@@ -1,3 +1,4 @@
+import PlanProgress from "./PlanProgress";
 import Conversation from "./Conversation";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
@@ -586,6 +587,7 @@ function App() {
                 </React.Fragment>
               ))}
             </div>
+            <PlanProgress events={visible} />
             {job && !["running", "queued", "waiting"].includes(job.status) && (
               <div className="replay">
                 <button
@@ -980,6 +982,7 @@ function Event({ event: e, index }) {
             run_completed: "执行完成，交付产物已保存",
             run_failed: "执行失败，诊断证据已保留",
             phase_changed: "阶段推进",
+            plan_progress: "开发计划进度已更新",
           }[e.event] || e.event}
         </p>
         {d.summary && (

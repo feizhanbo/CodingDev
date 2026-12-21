@@ -34,6 +34,13 @@ class TestRun(BaseModel):
     log_file: str | None = None
 
 
+class PlanProgress(BaseModel):
+    """Runtime receipts only. Model decisions cannot populate these fields."""
+
+    writes: dict[int, int] = {}
+    suite_step: int | None = None
+
+
 class DevPilotState(BaseModel):
     """The full state of a DevPilot agent run."""
 
@@ -44,6 +51,7 @@ class DevPilotState(BaseModel):
         'implementing', 'verifying', 'completed', 'failed',
     ]
     plan: ImplementationPlan | None = None
+    progress: PlanProgress | None = None
     observations: list[Observation] = []
     modified_files: list[str] = []
     test_runs: list[TestRun] = []

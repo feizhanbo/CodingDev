@@ -90,6 +90,8 @@ constraints:
         original_bytes = 0
         for target in targets:
             resolved = guard.validate_path(target)
+            if resolved.relative_to(guard.workspace_root).as_posix() in ctx.blocked_targets:
+                return ToolResult(success=False, error="Complete prerequisite plan steps first")
             validate_write(Path(ctx.workspace_root), target, ctx.trusted_root, ctx.tests_only)
             original_bytes += resolved.stat().st_size if resolved.exists() else 0
             if original_bytes > ctx.max_output_bytes:
@@ -112,6 +114,11 @@ constraints:
                     success=True,
                     data={
                         "modified_files": await _modified_files(ctx.workspace_root),
+                        "written_paths": [
+                            path.relative_to(guard.workspace_root).as_posix()
+                            for path, before in originals.items()
+                            if (path.read_bytes() if path.is_file() else None) != before
+                        ],
                         "error": None,
                     },
                 )

@@ -336,6 +336,7 @@ async def test_file_plan_enforces_dependencies_and_full_test(tmp_path):
     )
     responses = [
         _resp_action("repo.read_file", path="app.py"),
+        _resp_action("code.apply_patch", patch=PATCH_MODIFY_APP),
         *_resp_with_plan("code.create_file", plan, path="tests/test_y.py", content="invalid!"),
         _resp_finish(),
         _resp_action("code.apply_patch", patch=PATCH_MODIFY_APP),
@@ -351,6 +352,8 @@ async def test_file_plan_enforces_dependencies_and_full_test(tmp_path):
     ]
     runner = _make_runner(responses, RuntimeConfig(), baseline, tmp_path)
     task = _make_task().model_copy(update={"id": "CUSTOM-plan"})
+    task.metadata = {"conversation_id": "abc", "intent": "feature"}
+    task.acceptance_criteria = ["Implement y", "新增测试"]
     result = await runner.run(task)
     runs = tmp_path / "runs" / result.run_id
     events = _read_trace_events(runs)
@@ -364,5 +367,6 @@ async def test_file_plan_enforces_dependencies_and_full_test(tmp_path):
     assert sum(e["event"] == "plan_rejected" for e in events) == 2
     assert sum(e["event"] == "verifier_started" for e in events) == 1
     saved = json.loads((runs / "state.json").read_text())
+    assert saved["observations"][1]["data"]["reason"] == "file_plan_required"
     assert saved["progress"]["suite_step"] == history[-1]["suite_step"]
     assert not (baseline / "tests/test_y.py").exists()

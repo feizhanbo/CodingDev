@@ -952,9 +952,25 @@ function Metric({ icon, label, value, detail }) {
     </div>
   );
 }
+const planTriggers = {
+  implementation_tests: "需求同时涉及功能修改和新增测试，写入前需要文件计划",
+  criteria_count: "验收条件达到三条，写入前需要文件计划",
+  multiple_paths: "需求涉及多个 Python 路径，写入前需要文件计划",
+};
+const repairAdvice = {
+  assertion: "核对断言期望值和实际值，追踪输入与计算过程",
+  signature: "检查函数签名、属性和调用方是否一致",
+  imports: "检查包结构和模块导入路径",
+  syntax: "核对报错行的语法和缩进",
+  patch: "核对目标文件的最新内容，缩小补丁范围",
+  dependency: "先完成前置文件或修订计划依赖",
+  resource: "检查超时和输出限制，缩小测试范围定位问题",
+  collection: "检查测试路径、收集规则及收集错误",
+};
 function Event({ event: e, index }) {
   const d = e.data || {},
-    bad = e.event === "run_failed" || d.success === false;
+    bad = ["run_failed", "repair_guidance", "decision_redirected"].includes(e.event)
+      || d.success === false;
   return (
     <article className={"event " + (bad ? "bad" : "")}>
       <div className="event-marker">
@@ -962,7 +978,11 @@ function Event({ event: e, index }) {
       </div>
       <div className="event-body">
         <div className="event-heading">
-          <strong>{d.tool || phaseLabel[d.to || d.phase] || e.event}</strong>
+          <strong>
+            {d.tool || phaseLabel[d.to || d.phase] ||
+              { repair_guidance: "修复建议", decision_redirected: "调整下一步" }[e.event] ||
+              e.event}
+          </strong>
           <small>
             {new Date(e.timestamp).toLocaleTimeString("zh-CN", {
               hour12: false,
@@ -971,7 +991,13 @@ function Event({ event: e, index }) {
         </div>
         <p>
           {{
-            run_started: "已读取需求与验收条件",
+            run_started: planTriggers[d.plan_trigger] || "已读取需求与验收条件",
+            repair_guidance: d.repeated_after_change
+              ? "修改后同一测试仍然失败，请重新检查调用方、依赖或测试夹具"
+              : repairAdvice[d.category] || "查看原始报错，补充诊断信息",
+            decision_redirected: d.reason === "file_plan_required"
+              ? "已拦下提前写入或交付，等待模型提交文件计划"
+              : "本轮没有新改动，已跳过重复失败的操作",
             tool_called: "调用受控工具",
             tool_result:
               d.success === false

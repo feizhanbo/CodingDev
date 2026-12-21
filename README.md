@@ -23,6 +23,7 @@ DevPilot 不把"生成代码"作为唯一能力，而把**完整研发闭环**�
 ## 核心特性
 
 - 工作台自定义开发支持[Python 仓库导航](docs/projects.md#开发时如何定位代码)，根据需求、计划、代码改动和 pytest 失败位置推荐相关实现与测试。
+- [失败诊断与重试](docs/workbench.md#失败诊断与重试)会拦截无改动的重复失败操作，并给模型提供下一步排查建议。
 - [多文件开发计划](docs/workbench.md#多文件开发计划)按依赖安排修改，记录每个文件的写入步骤，在完整测试通过后进入独立验证。
 - ✅ **完整研发闭环**：Issue → Explore → Plan → Edit → Test → Repair → Verify → Report
 - ✅ **LangGraph 编排**：StateGraph 负责节点和条件路由，模型层默认 LangChain，也支持直接使用 OpenAI SDK。

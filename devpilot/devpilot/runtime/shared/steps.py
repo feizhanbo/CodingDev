@@ -5,7 +5,7 @@ import time
 
 from devpilot.domain.state import Observation
 from devpilot.llm.base import ContextBudgetExceeded, LLMMessage
-from devpilot.runtime.shared import planning
+from devpilot.runtime.shared import planning, strategy
 from devpilot.runtime.shared.loop_guard import GuardrailViolation, MaxRetriesExceeded
 from devpilot.storage import tree_bytes
 from devpilot.tools.context import ToolContext
@@ -228,6 +228,9 @@ class ExecutionSteps:
         self.state_manager.apply_tool_result(
             state, tool_result, decision.action.tool, tool_duration
         )
+        if diagnosis := strategy.diagnosis(state, decision.action):
+            self._emit("repair_guidance", diagnosis)
+            self._trace(run_id, state.total_steps, state.phase, "repair_guidance", data=diagnosis)
         if planning.record(state, decision.action, tool_result):
             self._publish_progress(state)
         self._maybe_advance_phase(state, decision)

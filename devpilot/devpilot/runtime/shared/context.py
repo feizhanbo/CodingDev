@@ -9,7 +9,7 @@ from devpilot.domain.task import DevelopmentTask
 from devpilot.llm import build_system_prompt, tools_to_openai_format
 from devpilot.llm.base import ContextBudgetExceeded, LLMMessage
 from devpilot.runtime.base import RuntimeConfig
-from devpilot.runtime.shared import planning
+from devpilot.runtime.shared import planning, strategy
 from devpilot.tools.registry import ToolRegistry
 from devpilot.tools.repo.navigation import MAX_HINT_CHARS, Navigation
 from devpilot.tracing import TraceWriter
@@ -74,9 +74,7 @@ class ContextBuilder:
         messages: list[LLMMessage] = []
 
         # 1. System message (always full)
-        custom = bool(state.task.metadata.get("conversation_id")) or state.task.id.startswith(
-            "CUSTOM-"
-        )
+        custom = strategy.is_custom(state)
         system_prompt = build_system_prompt(self.config, custom_project=custom)
         messages.append(LLMMessage(role="system", content=system_prompt))
 
@@ -107,6 +105,8 @@ class ContextBuilder:
                 "Use code.apply_patch or code.create_file. If essential source or test "
                 "fixture definitions are missing, inspect them before editing."
             )
+        if not state.progress and (requirement := planning.required(state)):
+            phase_instruction = requirement
         if state.progress:
             phase_instruction = (
                 planning.outstanding(state) or "Full tests passed. Review before finish"
@@ -274,6 +274,11 @@ class ContextBuilder:
             if data.get("message"):
                 content += f"Message: {data['message']}\n"
 
+        if state.observations:
+            last = state.observations[-1]
+            if last.name == "code.apply_patch" and last.action_digest:
+                content += "Patch guidance: " + strategy.guidance(last) + "\n"
+
         # CURRENT TEST FAILURE (most recent failed test.run with structured
         # failure data; supersedes the generic repair block below).
         emitted_test_failure = False
@@ -284,6 +289,8 @@ class ContextBuilder:
                 failure = obs.data.get("test_failure")
                 if failure:
                     content += self._format_test_failure_block(failure)
+                    if obs.action_digest:
+                        content += "Diagnosis: " + strategy.guidance(obs) + "\n"
                     emitted_test_failure = True
                 break
 

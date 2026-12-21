@@ -25,6 +25,7 @@ from devpilot.runtime.base import RuntimeConfig
 from devpilot.runtime.budget import RunBudget
 from devpilot.runtime.contracts import RunOutcome
 from devpilot.runtime.manifest import manifest_for
+from devpilot.runtime.shared import planning
 from devpilot.runtime.shared.context import ContextBuilder
 from devpilot.runtime.shared.loop_guard import (
     GuardrailViolation,
@@ -271,6 +272,7 @@ class RuntimeLifecycle(ExecutionSteps):
                 "run_id": run_id,
                 "phase": state.phase,
                 "acceptance_criteria_count": len(task.acceptance_criteria),
+                "plan_trigger": planning.trigger(state),
             },
         )
 

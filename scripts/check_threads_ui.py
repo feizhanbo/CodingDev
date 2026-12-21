@@ -31,11 +31,12 @@ registry=Path(sys.argv[2]).parent/"projects.json"
 registry.write_text(json.dumps([{"name":"Inventory","root":"inventory","test_python":sys.executable}]))
 server=ThreadingHTTPServer(("127.0.0.1",0),Model)
 server.counts={}
+server.exercise_repair=True
 threading.Thread(target=server.serve_forever,daemon=True).start()
 settings=Settings(projects_file=str(registry),_env_file=None,api_key="offline",base_url=f"http://127.0.0.1:{server.server_port}",
     model="offline",llm_backend="openai",nl_enabled=True,base_repo=sys.argv[2],
     workspace_root=sys.argv[3],runs_root=sys.argv[4],test_python=sys.executable,
-    max_llm_requests=6,worker_slots=2)
+    max_llm_requests=10,worker_slots=2)
 uvicorn.run(create_app(settings),host="127.0.0.1",port=int(sys.argv[1]),log_level="warning")
 """
 
@@ -82,7 +83,12 @@ def test_browser(tmp):
                 )
                 panel.get_by_text("确认并启动研发").click()
                 check = panel.get_by_role("checkbox")
-                expect(check).to_be_visible(timeout=45000)
+                expect(check).to_be_visible(timeout=80000)
+                timeline = page.locator(".timeline")
+                expect(timeline).to_contain_text("写入前需要文件计划")
+                expect(timeline).to_contain_text("已拦下提前写入或交付")
+                expect(timeline).to_contain_text("核对断言期望值和实际值")
+                expect(timeline).to_contain_text("已跳过重复失败的操作")
                 progress = page.locator(".file-plan")
                 expect(progress.locator("summary")).to_contain_text("已写入 2/2")
                 expect(progress.locator("summary")).to_contain_text("完整测试通过")

@@ -87,6 +87,25 @@ class Model(BaseHTTPRequestHandler):
                 {"action": {"tool": "test.run", "arguments": {}}},
                 {"finish": {"summary": name, "risk": "low"}},
             ]
+            if getattr(self.server, "exercise_repair", False):
+                read, plan, create, tests, run, finish = steps
+                create["action"]["arguments"]["content"] = (
+                    "from values import x\n\ndef double(): return x\n"
+                )
+                fix = {
+                    "action": {
+                        "tool": "code.apply_patch",
+                        "arguments": {
+                            "patch": (
+                                f"--- a/{name}.py\n+++ b/{name}.py\n@@ -1,3 +1,3 @@\n"
+                                " from values import x\n \n-def double(): return x\n"
+                                "+def double(): return 2*x\n"
+                            )
+                        },
+                    }
+                }
+                # First write and second identical failing test must never reach a tool.
+                steps = [read, create, plan, create, tests, run, run, fix, run, finish]
             index = self.server.counts.get(name, 0)
             self.server.counts[name] = index + 1
             result = steps[min(index, len(steps) - 1)]

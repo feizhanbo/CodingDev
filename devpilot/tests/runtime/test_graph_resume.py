@@ -246,3 +246,32 @@ async def test_resume_file_plan_preserves_dependency_receipts(make_runner, monke
     saved = json.loads((runner.sandbox.runs_root / result.run_id / "state.json").read_text())
     assert saved["progress"] == {"writes": {"1": 2, "2": 3}, "suite_step": 4}
     assert restarted.agent.llm_client.call_count == 2
+
+
+async def test_resume_skips_duplicate_failed_patch_receipt(make_runner, monkeypatch):
+    bad = helpers._resp_action(
+        "code.apply_patch", patch="--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 9\n+x = 2\n"
+    )
+    runner = make_runner([bad, bad])
+    original = runner._end_model_request
+
+    def crash(state, decision):
+        original(state, decision)
+        if state.total_steps == 1:
+            raise Interrupted()
+
+    monkeypatch.setattr(runner, "_end_model_request", crash)
+    task = helpers._make_task().model_copy(update={"id": "CUSTOM-patch"})
+    with pytest.raises(Interrupted):
+        await runner.run(task)
+    fixed = helpers._resp_action(
+        "code.apply_patch", patch="--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+    )
+    restarted = make_runner([fixed, helpers._resp_finish()])
+    result = await restarted.resume(run_id(runner))
+    assert result.status == "completed", result.error
+    assert restarted.loop_guard.patch_failures == 1
+    assert restarted.agent.llm_client.call_count == 2
+    saved = json.loads((runner.sandbox.runs_root / result.run_id / "state.json").read_text())
+    assert saved["observations"][1]["data"]["reason"] == "unchanged_failure"
+    assert saved["observations"][2]["success"]

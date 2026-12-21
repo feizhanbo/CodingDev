@@ -400,3 +400,24 @@ async def test_custom_project_navigation_repairs_failing_dependency(tmp_path, mo
     assert seen[3][0]["reason"] == "failed"
     assert all(row["reason"] != "failed" for row in seen[-1])
     assert (baseline / "app.py").read_text() == "x = 1\n"
+
+
+async def test_duplicate_failure_redirects_before_dispatch(tmp_path):
+    baseline = tmp_path / "baseline"
+    _setup_baseline_failing(baseline)
+    responses = [
+        _resp_action("repo.read_file", path="app.py"),
+        _resp_action("code.apply_patch", patch=PATCH_MODIFY_APP),
+        _resp_action("test.run"),
+        _resp_action("test.run", target="."),
+        _resp_action("code.apply_patch", patch=PATCH_FIX_APP),
+        _resp_action("test.run"),
+        _resp_finish(),
+    ]
+    runner = _make_runner(responses, RuntimeConfig(max_test_retries=2), baseline, tmp_path)
+    result = await runner.run(_make_task().model_copy(update={"id": "CUSTOM-retry"}))
+    assert result.status == "completed", result.error
+    saved = json.loads((tmp_path / "runs" / result.run_id / "state.json").read_text())
+    assert len(saved["test_runs"]) == 2 and saved["retry_count"] == 1
+    assert saved["observations"][3]["data"]["reason"] == "unchanged_failure"
+    assert result.budget["llm_requests"] == 7

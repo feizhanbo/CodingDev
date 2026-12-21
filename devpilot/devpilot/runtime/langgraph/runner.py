@@ -20,6 +20,7 @@ from devpilot.runtime.langgraph.graph import NODE_NAMES, build_graph
 from devpilot.runtime.langgraph.operations import ManualRecoveryRequired, OperationJournal, digest
 from devpilot.runtime.langgraph.recovery import checkpoint_from_graph
 from devpilot.runtime.manifest import validate_manifest
+from devpilot.runtime.shared import strategy
 from devpilot.runtime.shared.lifecycle import RuntimeLifecycle
 from devpilot.runtime.shared.loop_guard import GuardrailViolation
 from devpilot.runtime.shared.recovery import (
@@ -304,6 +305,9 @@ class LangGraphAgentRunner(RuntimeLifecycle):
             feedback = self.loop_guard.check_plan_update_loop(
                 decision, state.phase, state.repair_required,
             )
+            if skipped := strategy.before_dispatch(state, decision):
+                feedback = {**skipped, "skip_dispatch": True}
+                self._emit("decision_redirected", skipped)
             if feedback:
                 self._trace(state.run_id, state.total_steps, state.phase, "guardrail_triggered",
                             data=feedback)

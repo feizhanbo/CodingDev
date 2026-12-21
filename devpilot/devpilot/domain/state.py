@@ -20,6 +20,7 @@ class Observation(BaseModel):
     summary: str
     data: dict[str, Any] | None = None
     duration_ms: int | None = None
+    action_digest: str | None = None
 
 
 class TestRun(BaseModel):

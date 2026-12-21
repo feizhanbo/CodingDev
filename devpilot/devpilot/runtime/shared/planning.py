@@ -1,8 +1,45 @@
 """Dependency-aware file plans. Progress is derived only from observed tool results."""
 
+import re
+
 from devpilot.domain.plan import ImplementationPlan
 from devpilot.domain.state import DevPilotState, PlanProgress
 from devpilot.security import forbidden
+
+
+def needs_test_file(state: DevPilotState) -> bool:
+    from devpilot.verification.verifier import requires_tests
+
+    task = state.task
+    return bool(task.metadata.get("conversation_id")) and any(
+        requires_tests(c) for c in task.acceptance_criteria
+    )
+
+
+def trigger(state: DevPilotState) -> str:
+    """Apply the planning policy to confirmed natural-language development tasks."""
+    task = state.task
+    if not task.metadata.get("conversation_id"):
+        return ""
+    text = " ".join([task.title, task.description, *task.acceptance_criteria])
+    if needs_test_file(state) and task.metadata.get("intent") in {"feature", "bugfix", "optimize"}:
+        return "implementation_tests"
+    elif len(task.acceptance_criteria) >= 3:
+        return "criteria_count"
+    elif len(set(re.findall(r"[a-zA-Z0-9_./-]+\.py(?![a-zA-Z0-9_])", text))) >= 2:
+        return "multiple_paths"
+    return ""
+
+
+def required(state: DevPilotState) -> str:
+    reason = {
+        "implementation_tests": "Implementation and new tests requested.",
+        "criteria_count": "Three or more acceptance criteria.",
+        "multiple_paths": "Multiple Python paths mentioned.",
+    }.get(trigger(state))
+    if not reason:
+        return ""
+    return reason + " Inspect first, then submit a file plan_update before writing or finishing."
 
 
 def blocked_targets(state: DevPilotState) -> set[str]:
@@ -54,10 +91,17 @@ def _validate(plan, criteria_count, max_files):
 def install(state: DevPilotState, plan: ImplementationPlan, max_files: int):
     """Validate the entire replacement before changing the previous plan."""
     tracked = any(s.target is not None or s.depends_on or s.criteria for s in plan.steps)
+    if not tracked and required(state):
+        raise ValueError("Provide target, criteria and depends_on for each file step")
     if not tracked and not state.progress:
         state.plan = plan
         return
     _validate(plan, len(state.task.acceptance_criteria), max_files)
+    if needs_test_file(state):
+        from devpilot.verification.evidence import is_test
+
+        if not any(is_test(step.target) for step in plan.steps):
+            raise ValueError("Include a new pytest module in the plan for the required tests")
     old = {s.id: s for s in state.plan.steps} if state.progress else {}
     progress = PlanProgress()
     for step in plan.steps:
@@ -90,6 +134,12 @@ def _refresh(state):
             active = True
 
 
+def full_suite(action) -> bool:
+    return (action.arguments.get("target") or ".") == "." and not action.arguments.get(
+        "extra_args"
+    )
+
+
 def record(state: DevPilotState, action, result) -> bool:
     """A successful tool receipt is evidence of a write, not business acceptance."""
     progress = state.progress
@@ -97,12 +147,9 @@ def record(state: DevPilotState, action, result) -> bool:
         return False
     data = result.data or {}
     if action.tool == "test.run":
-        full = (action.arguments.get("target") or ".") == "." and not action.arguments.get(
-            "extra_args"
-        )
         if not result.success:
             progress.suite_step = None
-        elif full:
+        elif full_suite(action):
             progress.suite_step = state.total_steps
         return True
     if not result.success or action.tool not in {"code.apply_patch", "code.create_file"}:

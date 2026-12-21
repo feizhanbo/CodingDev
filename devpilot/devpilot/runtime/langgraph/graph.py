@@ -77,6 +77,9 @@ def build_graph(nodes: dict[str, Node], *, checkpointer=None):
         branches = [key for key in ("action", "plan_update", "finish") if decision.get(key)]
         if len(branches) != 1:
             return "fail"
+        if (state.get("feedback") or {}).get("skip_dispatch"):
+            # Record feedback and advance the step without dispatching a side effect.
+            return "apply_plan"
         return {"action": "execute_tool", "plan_update": "apply_plan", "finish": "verify"}[
             branches[0]
         ]

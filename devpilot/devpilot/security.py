@@ -55,7 +55,18 @@ def permitted_files(root: Path, workspace: Path) -> list[Path]:
 
 def process_environment() -> dict[str, str]:
     """Do not pass model/cloud credentials or user Python hooks to candidate code."""
-    names = {"SYSTEMROOT", "WINDIR", "COMSPEC", "PATH", "PATHEXT", "TEMP", "TMP", "LANG", "LC_ALL"}
+    names = {
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "PATH",
+        "PATHEXT",
+        "TEMP",
+        "TMP",
+        "TMPDIR",
+        "LANG",
+        "LC_ALL",
+    }
     result = {k: v for k, v in os.environ.items() if k.upper() in names}
     result.update(PYTHONUTF8="1", PYTHONNOUSERSITE="1")
     return result

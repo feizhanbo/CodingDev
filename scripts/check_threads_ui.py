@@ -1,0 +1,104 @@
+"""Optional headless browser regression. Uses a local scripted provider only.
+
+Run with Python Playwright installed and CHROMIUM pointing at the test binary.
+DevPilot and uvicorn run from the project's own virtual environment.
+"""
+
+import os
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+PYTHON = ROOT / "devpilot/.venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+START = """
+from check_thread_workers import Model,ThreadingHTTPServer,threading
+from devpilot.web.server import create_app
+from devpilot.settings import Settings
+import sys,uvicorn
+server=ThreadingHTTPServer(("127.0.0.1",0),Model)
+server.counts={}
+threading.Thread(target=server.serve_forever,daemon=True).start()
+settings=Settings(_env_file=None,api_key="offline",base_url=f"http://127.0.0.1:{server.server_port}",
+    model="offline",llm_backend="openai",nl_enabled=True,base_repo=sys.argv[2],
+    workspace_root=sys.argv[3],runs_root=sys.argv[4],test_python=sys.executable,
+    max_llm_requests=6,worker_slots=2)
+uvicorn.run(create_app(settings),host="127.0.0.1",port=int(sys.argv[1]),log_level="warning")
+"""
+
+
+def test_browser(tmp):
+    project = tmp / "source"
+    project.mkdir()
+    (project / "values.py").write_text("x=1\n")
+    (project / "test_values.py").write_text("def test_one(): assert 1\n")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    url = f"http://127.0.0.1:{port}"
+    with subprocess.Popen(
+        [PYTHON, "-c", START, str(port), project, tmp / "ws", tmp / "runs"],
+        cwd=ROOT / "scripts",
+    ) as server:
+        try:
+            for _ in range(100):
+                try:
+                    with urlopen(url + "/api/environment", timeout=1) as res:
+                        assert res.status == 200
+                    break
+                except OSError:
+                    time.sleep(0.2)
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=os.environ.get("CHROMIUM"))
+                page = browser.new_page()
+                errors = []
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(url)
+                panel = page.locator(".conversation")
+                panel.get_by_label("自然语言需求").fill("sample_abc012")
+                panel.get_by_text("发送需求", exact=True).click()
+                expect(panel.get_by_label("标题", exact=True)).to_have_value("sample_abc012")
+                panel.get_by_text("确认并启动研发").click()
+                check = panel.get_by_role("checkbox")
+                expect(check).to_be_visible(timeout=45000)
+                check.check()
+                panel.get_by_text("接受版本并继续").click()
+                expect(panel.get_by_text("可以继续开发", exact=False)).to_be_visible()
+                page.close()
+                page = browser.new_page()
+                page.on("pageerror", lambda error: errors.append(str(error)))
+                page.goto(url)
+                panel = page.locator(".conversation")
+                panel.get_by_label("搜索会话").fill("sample_abc")
+                select = panel.get_by_label("历史会话")
+                expect(select.locator("option")).to_have_count(2)
+                select.select_option(index=1)
+                expect(panel.get_by_text("可以继续开发", exact=False)).to_be_visible()
+                page.reload()
+                expect(panel.get_by_text("可以继续开发", exact=False)).to_be_visible()
+                panel.locator("summary").first.click()
+                with page.expect_download() as download:
+                    panel.get_by_text("累计补丁").click()
+                assert "sample_abc012" in download.value.path().read_text()
+                with page.expect_download() as archive:
+                    panel.get_by_text("交付包 ZIP").click()
+                assert archive.value.path().read_bytes().startswith(b"PK")
+                panel.get_by_label("自然语言需求").fill("sample_123abc")
+                panel.get_by_text("发送需求", exact=True).click()
+                expect(panel.get_by_label("标题", exact=True)).to_have_value("sample_123abc")
+                assert not errors, errors
+                browser.close()
+                print("UI continuation and patch download passed")
+        finally:
+            server.terminate()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        test_browser(Path(tmp))

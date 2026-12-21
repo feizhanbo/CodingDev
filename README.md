@@ -70,6 +70,10 @@ Git Diff + Delivery Report
 
 ---
 
+## 持续研发试用
+
+设置 `DEVPILOT_NL_ENABLED=true` 后可以从自然语言草稿开始，核对并接受代码版本，重启后在同一会话继续开发。默认串行，可以为测试资源独立的项目启用双槽。见[操作与迁移](docs/workbench.md)、[阶段设计](docs/current-stage.md)和[验证报告](docs/continuous-validation.md)。
+
 ## Web 工作台
 
 安装 Python 3.12、uv、Git 和 Node.js 22 或更新版本后，从仓库根目录执行 Linux 的
@@ -319,8 +323,8 @@ DEVPILOT_BASE_REPO=../shopflow-order-service
 - 无 Multi-Agent（先验证单 Agent 职责边界）
 - 本地工作区不提供进程级网络隔离，仅运行可信项目。
 - 无生产部署（V1 目标是本地实验与工程基线）
-- 无长期记忆（只做 Run State，不引入向量库）
-- [Web 工作台](docs/workbench.md) 运行于本机，仅支持单任务执行。
+- 会话内保留历史与已接受版本摘要，未引入向量库
+- [Web 工作台](docs/workbench.md) 运行于本机，默认单槽，自然语言任务可选双槽。
 
 ---
 

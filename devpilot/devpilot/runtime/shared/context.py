@@ -167,6 +167,11 @@ class ContextBuilder:
             f"Description: {task.description}\n"
             f"Acceptance Criteria:\n{criteria}\n"
             f"Constraints:\n{constraints}\n"
+            + (
+                "Previously accepted requirements (historical context):\n" + task.metadata["memory"]
+                if task.metadata.get("memory")
+                else ""
+            )
         )
 
     def _build_state_content(self, state: DevPilotState) -> str:

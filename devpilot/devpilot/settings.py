@@ -30,6 +30,7 @@ class Settings(BaseSettings):
 
     model: str = "gpt-4o"
     nl_enabled: bool = False
+    worker_slots: int = Field(default=1,ge=1,le=2)
     llm_backend: Literal["openai", "langchain"] = "langchain"
     api_key: str = Field(default="", repr=False)
     base_url: str | None = None

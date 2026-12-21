@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import uuid
 from contextvars import ContextVar
 from pathlib import Path
@@ -35,6 +36,10 @@ def tree_bytes(root: Path) -> int:
     return total
 
 
+class LockBusy(RuntimeError):
+    """Another process owns a local run lock."""
+
+
 class RunLock:
     """Nonblocking OS lock, released by the kernel after process death."""
 
@@ -61,7 +66,7 @@ class RunLock:
                 fcntl.flock(self.handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             self.handle.close()
-            raise RuntimeError("Run is already active in another process") from exc
+            raise LockBusy("Run is already active in another process") from exc
         return self
 
     def __exit__(self, *args) -> None:
@@ -128,10 +133,21 @@ class CapacityReservation:
             self.nested = True
             return active
         self.parent = active
-        try:
-            self.lock.__enter__()
-        except RuntimeError as exc:
-            raise ArtifactQuotaExceeded("shared_capacity_busy; retry admission later") from exc
+        # Workers run in separate processes. Serialize the physical quota checks,
+        # but do not reject a second job just because the first is saving a receipt.
+        deadline = time.monotonic() + 30
+        delay = 0.01
+        while True:
+            try:
+                self.lock.__enter__()
+                break
+            except LockBusy as exc:
+                if time.monotonic() >= deadline:
+                    raise ArtifactQuotaExceeded(
+                        "shared_capacity_busy; retry admission later"
+                    ) from exc
+                time.sleep(delay)
+                delay = min(0.2, delay * 2)
         try:
             # Reconcile actual files before reclaiming any stale reservation.
             self.check(self.reserve + 512)

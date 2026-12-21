@@ -1041,3 +1041,10 @@ button:hover:not(:disabled) {
 .conversation label { display:block; margin-bottom:10px; }
 .conversation button { margin-left:6px; white-space:nowrap; }
 .conversation [role=alert] { color:#b53b32; }
+.conversation .thread-tools {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:10px}
+.thread-tools input,.thread-tools select {min-width:0;flex:1 1 160px;padding:9px;border:1px solid #cbd5e1;border-radius:6px;background:white;color:#203350}
+.thread-tools b {flex:1;overflow-wrap:anywhere}
+.thread-history details {border-top:1px solid #e3eaf4;margin-top:10px;padding-top:8px;overflow-wrap:anywhere}
+.thread-history summary {cursor:pointer}
+.thread-history a {color:#2259b5}
+.conversation input[type=checkbox] {width:auto}

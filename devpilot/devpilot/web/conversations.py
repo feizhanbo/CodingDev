@@ -6,14 +6,13 @@ import re
 from contextlib import contextmanager
 from pathlib import Path
 
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from pydantic import Field
 
-from devpilot.application.intake import intake
+from devpilot.application.threads import Threads
 from devpilot.domain.intent import Contract, Line, TaskDraft
-from devpilot.llm.intent import IntakeError
 from devpilot.security import redact
-from devpilot.storage import RunLock, atomic_write
+from devpilot.storage import LockBusy, RunLock
 
 
 class Create(Contract):
@@ -37,7 +36,26 @@ class Execute(Version):
     key: str = Field(pattern=r"^[a-zA-Z0-9_-]{16,80}$")
 
 
+class Review(Version):
+    job_id: str
+    accept: bool
+    checked: list[int] = Field(default_factory=list, max_length=30)
+    note: str = Field(default="", max_length=2000)
+
+
+class Restart(Version):
+    index: int | None = None
+
+
+class Rename(Version):
+    title: str = Field(min_length=1, max_length=200)
+    archived: bool = False
+
+
 def register(app, settings, enqueue, get_job):
+    service = Threads(settings)
+    store = service.store
+    store.migrate()
     root = Path(settings.runs_root).resolve() / "conversations"
 
     def file(cid):
@@ -49,63 +67,97 @@ def register(app, settings, enqueue, get_job):
         return p
 
     def load(cid):
-        p = file(cid)
-        if not p.is_file():
+        file(cid)
+        c = store.get(cid)
+        if not c:
             raise HTTPException(404, "会话不存在")
-        return json.loads(p.read_text(encoding="utf8"))
+        return c
 
-    def save(c):
-        atomic_write(file(c["id"]), json.dumps(c, ensure_ascii=False))
+    save = store.save
 
     @contextmanager
     def locked(cid):
         try:
             with RunLock(file(cid).with_suffix(".lock")):
                 yield
-        except BlockingIOError as exc:
+        except (ValueError, KeyError, OSError) as exc:
+            raise HTTPException(
+                409, str(exc) if isinstance(exc, ValueError) else "操作失败，请检查版本或存储"
+            ) from exc
+        except LockBusy as exc:
             raise HTTPException(409, "会话正在处理") from exc
 
     def check(c, body):
-        if c["revision"] != body.revision or c.get("job_id"):
+        if c["revision"] != body.revision or c.get("job_id") or c.get("archived"):
             raise HTTPException(409, "会话已更新或已执行，请刷新")
 
     def turn(c, message):
         if not settings.api_key:
             raise HTTPException(400, "请先配置模型 API Key")
         if c["turns"] >= 8:
-            raise HTTPException(409, "会话已达上限，请新建会话")
-        c["turns"] += 1
-        c["revision"] += 1
-        history = c["messages"]
-        history.append({"role": "user", "content": redact(message, (settings.api_key,))})
-        draft = (c.get("result") or {}).get("draft")
-        if draft:
-            history[-2]["content"] = json.dumps(draft, ensure_ascii=False)
-        c.update(status="interrupted", result=None, answer=None)
-        save(c)
-        try:
-            result = intake(settings, history, c["metrics"])
+            raise HTTPException(409, "本轮已达上限，请开始新一轮需求")
+        return service.turn(c, message)
+
+    @app.get("/api/conversations")
+    def listing(q: str = "", archived: bool = False, offset: int = 0, limit: int = 50):
+        return store.history(q, archived, max(0, offset), max(1, min(limit, 100)))
+
+    @app.patch("/api/conversations/{cid}")
+    def rename(cid: str, body: Rename):
+        with locked(cid):
+            c = load(cid)
+            if c["revision"] != body.revision or c.get("job_id"):
+                raise HTTPException(409, "会话已变更或正在执行")
             c.update(
-                json.loads(redact(json.dumps(result, ensure_ascii=False), (settings.api_key,)))
+                title=redact(body.title, (settings.api_key,)),
+                archived=body.archived,
+                revision=c["revision"] + 1,
             )
-            r = c["result"]
-            if r["questions"]:
-                c["clarifications"] += 1
-                if c["clarifications"] > 3:
-                    c["status"] = "manual"
-            reply = (c["answer"] or {}).get("answer") or "\n".join(r["questions"]) or r["goal"]
-        except IntakeError as exc:
-            c["status"] = "error"
-            reply = str(exc)
-        c["messages"].append({"role": "assistant", "content": reply})
-        save(c)
-        return c
+            save(c)
+            return c
+
+    @app.post("/api/conversations/{cid}/restart")
+    def restart(cid: str, body: Restart):
+        with locked(cid):
+            c = load(cid)
+            check(c, body)
+            return service.restart(c, body.index)
+
+    @app.post("/api/conversations/{cid}/review")
+    def review(cid: str, body: Review):
+        with locked(cid):
+            c = load(cid)
+            if c["revision"] != body.revision or c.get("job_id") != body.job_id:
+                raise HTTPException(409, "请刷新后重新核对任务")
+            return service.review(c, get_job(body.job_id), body.accept, body.checked, body.note)
+
+    @app.get("/api/conversations/{cid}/export/{index}")
+    def export(cid: str, index: int, cumulative: bool = False, bundle: bool = False):
+        c = load(cid)
+        if not 0 <= index < len(c.get("history", [])) or not c["history"][index].get("snapshot"):
+            raise HTTPException(404, "找不到已接受的版本")
+        item = c["history"][index]
+        with locked(cid):
+            if bundle:
+                return Response(
+                    service.versions.bundle(c["initial"], item),
+                    media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{cid}-{index}.zip"'},
+                )
+            patch = service.versions.export(
+                c["initial"] if cumulative else item["base"], item["snapshot"]
+            )
+        return Response(
+            patch,
+            media_type="application/octet-stream",
+            headers={"Content-Disposition": f'attachment; filename="{cid}-{index}.patch"'},
+        )
 
     @app.post("/api/conversations")
     def create(body: Create):
         cid = hashlib.sha256(body.key.encode()).hexdigest()[:32]
         with locked(cid):
-            if file(cid).exists():
+            if store.get(cid):
                 c = load(cid)
                 if c["messages"][0]["content"] != redact(body.message, (settings.api_key,)):
                     raise HTTPException(409, "请求标识已使用")
@@ -118,6 +170,12 @@ def register(app, settings, enqueue, get_job):
     @app.get("/api/conversations/{cid}")
     def read(cid: str):
         return load(cid)
+
+    @app.get("/api/conversations/{cid}/messages")
+    def messages(cid: str, offset: int = 0, limit: int = 50):
+        rows = load(cid)["messages"]
+        start = max(0, offset)
+        return {"total": len(rows), "messages": rows[start : start + min(100, max(1, limit))]}
 
     @app.post("/api/conversations/{cid}/messages")
     def append(cid: str, body: Message):
@@ -146,6 +204,11 @@ def register(app, settings, enqueue, get_job):
     def execute(cid: str, body: Execute):
         with locked(cid):
             c = load(cid)
+            previous = store.confirmation(cid, body.key)
+            if previous:
+                if previous[0] != body.revision:
+                    raise HTTPException(409, "确认标识已使用")
+                return get_job(previous[1])
             if c.get("execution_key") == body.key and c["revision"] == body.revision:
                 return get_job(c["job_id"])
             check(c, body)
@@ -153,16 +216,8 @@ def register(app, settings, enqueue, get_job):
                 raise HTTPException(409, "请先完成需求澄清")
             draft = TaskDraft.model_validate(c["result"]["draft"])
 
-            def reserve(jid):
-                c.update(job_id=jid, execution_key=body.key, status="submitted")
-                save(c)
+            def reserve(job):
+                c.update(job_id=job["job_id"], execution_key=body.key, status="submitted")
+                save(c, job)
 
-            return enqueue(
-                draft,
-                {
-                    "conversation_id": cid,
-                    "revision": body.revision,
-                    "intent": c["result"]["intent"],
-                },
-                reserve,
-            )
+            return enqueue(draft, service.prepare(c), reserve)

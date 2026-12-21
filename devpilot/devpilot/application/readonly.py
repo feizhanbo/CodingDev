@@ -1,17 +1,17 @@
-"""Bounded ShopFlow source retrieval. No model-selected filesystem operations."""
+"""Bounded Python source retrieval. No model-selected filesystem operations."""
 
 import hashlib
 from pathlib import Path
 
 from devpilot.domain.intent import Answer
 from devpilot.llm.intent import IntakeError, request_json
-from devpilot.security import redact
+from devpilot.security import permitted_files, redact
 from devpilot.tools.path_guard import PathGuard
 
 
-def answer_question(settings, goal, metrics):
+def project_sources(settings, goal):
     root = Path(settings.base_repo).resolve()
-    guard = PathGuard(str(root))
+
     words = goal.lower().split()
     for zh, en in (
         ("订单", "order"),
@@ -25,8 +25,19 @@ def answer_question(settings, goal, metrics):
     ):
         if zh in goal:
             words.append(en)
-    files = list((root / "app").glob("*.py")) + list((root / "app").glob("*/*.py"))
+    files = [
+        p
+        for p in permitted_files(root, root)
+        if p.suffix == ".py" and "tests" not in p.relative_to(root).parts
+    ]
     files.sort(key=lambda p: (-sum(w in p.stem for w in words), str(p)))
+    return files
+
+
+def answer_question(settings, goal, metrics):
+    root = Path(settings.base_repo).resolve()
+    guard = PathGuard(str(root))
+    files = project_sources(settings, goal)
     sources = {}
     limit = min(settings.max_context_chars - 2500, 22000)
     for path in files[:40]:

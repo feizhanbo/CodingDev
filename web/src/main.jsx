@@ -41,6 +41,7 @@ const post = (path, body) =>
     body: JSON.stringify(body),
   });
 const statusLabel = {
+  waiting:"排队中", cancelled:"已取消",
   queued: "准备启动",
   running: "正在执行",
   completed: "执行完成",
@@ -89,8 +90,8 @@ function App() {
         setTasks(t);
         setEnv(e);
         setJobs(j);
-        const running = j.find((item) => ["queued", "running"].includes(item.status));
-        if (running && !jobId && !selection.current) choose(running.job_id);
+        const running = j.find((item) => ["queued", "running", "waiting"].includes(item.status));
+        if (running && !jobId && !selection.current && !e.nl_enabled) choose(running.job_id);
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -117,7 +118,7 @@ function App() {
           api("/jobs/" + jobId),
           api("/jobs/" + jobId + "/events?offset=" + cursor.current),
         ]);
-        const running = ["queued", "running"].includes(j.status);
+        const running = ["queued", "running", "waiting"].includes(j.status);
         const d = running ? {} : await api("/jobs/" + jobId + "/diff");
         if (!alive) return;
         setJob(j);
@@ -163,6 +164,13 @@ function App() {
     );
     return () => clearInterval(timer);
   }, [playing, speed, events.length]);
+  const clearJob = () => {
+    selection.current = null;
+    setJobId(null);
+    setJob(null);
+    setEvents([]);
+    setDiff({});
+  };
   const choose = (id) => {
     history.replaceState(null, "", id ? "?job=" + id : location.pathname);
     selection.current = id;
@@ -235,7 +243,7 @@ function App() {
     }
   };
   const task = job?.task || tasks.find((t) => t.id === selected),
-    active = jobs.some((j) => ["queued", "running"].includes(j.status)),
+    active = jobs.some((j) => ["queued", "running", "waiting"].includes(j.status)),
     visible = replay ? events.slice(0, position) : events,
     result = job?.result,
     verifiedComparison =
@@ -343,7 +351,7 @@ function App() {
       <main>
         <header>
           <span>
-            工作空间 <ChevronRight size={14} /> ShopFlow{" "}
+            工作空间 <ChevronRight size={14} /> {env.repository}{" "}
             <ChevronRight size={14} />
             <b>研发任务</b>
           </span>
@@ -377,12 +385,12 @@ function App() {
             <button onClick={() => setError("")}>关闭</button>
           </div>
         )}
-        {env.nl_enabled && <Conversation api={api} post={post} active={active} linked={job?.task?.metadata?.conversation_id} onJob={(id)=>{choose(id);refresh();}}/>}
+        {env.nl_enabled && <Conversation api={api} post={post} jobs={jobs} job={job} refresh={refresh} clearJob={clearJob} linked={job?.task?.metadata?.conversation_id} onJob={(id)=>{choose(id);refresh();}}/>}
         <div className="metrics">
           <Metric
             icon={<GitBranch size={19} />}
             label="目标项目"
-            value="ShopFlow"
+            value={env.repository}
             detail="订单服务 · Python / FastAPI"
           />
           <Metric
@@ -453,7 +461,7 @@ function App() {
                   流程自检：计算器修复
                 </option>
               )}
-              <option value="custom">自定义 ShopFlow 需求</option>
+              <option value="custom">自定义项目需求</option>
             </select>
             {selected === "custom" && !job ? (
               <div className="custom">
@@ -548,7 +556,7 @@ function App() {
                 </React.Fragment>
               ))}
             </div>
-            {job && !["running", "queued"].includes(job.status) && (
+            {job && !["running", "queued", "waiting"].includes(job.status) && (
               <div className="replay">
                 <button
                   onClick={() => {

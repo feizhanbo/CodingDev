@@ -39,7 +39,9 @@ class ExecutionSteps:
             'Final retry: simplify to one small action. Use strict JSON, no markdown, '
             'no comments, no literal line breaks in strings. Use a single top-level key.'
         )
-        builder = self.context_builder
+        builder = getattr(self, "context_builder", None)
+        if builder is None:
+            return messages
         available = builder.max_context_chars - builder.reserved_chars
         if sum(len(m.content) for m in messages) + len(hint) > available:
             return messages

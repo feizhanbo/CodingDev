@@ -1,13 +1,17 @@
 """Local workbench API; worker processes own execution, files own evidence."""
 
+import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,12 +22,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from devpilot.application.bootstrap import load_issue
+from devpilot.application.scheduling import available, waiting
 from devpilot.evals.benchmark import resource_root
+from devpilot.persistence.threads import ThreadStore
 from devpilot.runtime.manifest import read_manifest
 from devpilot.runtime.shared.recovery import Checkpoint
 from devpilot.security import redact
 from devpilot.settings import Settings
-from devpilot.storage import RunLock, atomic_write
+from devpilot.storage import LockBusy, RunLock, atomic_write
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,7 +57,7 @@ class StartRequest(BaseModel):
 
 def workbench_settings():
     settings = Settings(_env_file=ROOT / ".env")
-    target = ROOT.parent / "shopflow-order-service" / ".venv"
+    target = (ROOT / settings.base_repo).resolve() / ".venv"
     python = target / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     if "test_python" not in settings.model_fields_set and python.is_file():
         settings = settings.model_copy(update={"test_python": str(python)})
@@ -63,8 +69,21 @@ def create_app(settings=None):
     runs = Path(settings.runs_root).resolve()
     jobs = runs / "web-jobs"
     jobs.mkdir(parents=True, exist_ok=True)
+    store = ThreadStore(runs)
+
+    def job_ids():
+        return set(store.ids()) | {p.stem for p in jobs.glob("*.json")}
+
+    def persist(job):
+        if job.get("managed"):
+            store.update(job)
+        else:
+            save(job_path(job["job_id"]), job)
+
     # Index historical artifacts as unknown provenance, never infer real-model success.
-    indexed_runs = {read_json(p).get("run_id") for p in jobs.glob("*.json")}
+    indexed_runs = {
+        (store.job(i) or read_json(jobs / (i + ".json"))).get("run_id") for i in job_ids()
+    }
     for result_path in runs.glob("run_*/result.json"):
         rid = result_path.parent.name
         jid = hashlib.md5(rid.encode(), usedforsecurity=False).hexdigest()
@@ -88,7 +107,25 @@ def create_app(settings=None):
                 "legacy": True,
             },
         )
-    app = FastAPI(title="DevPilot Workbench")
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async def dispatch_loop():
+            while True:
+                await asyncio.sleep(1)
+                try:
+                    await asyncio.to_thread(dispatch)
+                except (OSError, sqlite3.Error, HTTPException):
+                    logging.exception("Scheduling paused until the next capacity check")
+
+        task = asyncio.create_task(dispatch_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    app = FastAPI(title="DevPilot Workbench", lifespan=lifespan)
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -115,10 +152,25 @@ def create_app(settings=None):
 
     def get_job(job_id):
         path = job_path(job_id)
-        job = read_json(path)
+        job = store.job(job_id) or read_json(path)
         if not job:
             raise HTTPException(404, "Unknown job")
         if job["status"] in {"queued", "running"}:
+            if job.get("managed") and not job.get("pid"):
+                # The parent records the reservation before publishing the subprocess.
+                try:
+                    with RunLock(jobs / ".admission.lock"):
+                        job = store.job(job_id)
+                except LockBusy:
+                    if (
+                        job.get("created_at")
+                        and (
+                            datetime.now(UTC)
+                            - datetime.fromisoformat(job.get("claimed_at", job["created_at"]))
+                        ).total_seconds()
+                        < 15
+                    ):
+                        return job
             try:
                 process = psutil.Process(job["pid"])
                 alive = (
@@ -128,12 +180,18 @@ def create_app(settings=None):
             except (psutil.Error, KeyError):
                 alive = False
             if not alive:
-                job = read_json(path)
+                observed = job
+                job = store.job(job_id) or read_json(path)
+                if job.get("launch_id") != observed.get("launch_id"):
+                    return job
                 if job["status"] in {"queued", "running"}:
                     job.update(
                         status="interrupted", error="执行进程已退出；保留已有证据，不自动重放"
                     )
-                    save(path, job)
+                    if job.get("managed"):
+                        store.mark_interrupted(job)
+                        return store.job(job_id)
+                    persist(job)
         return job
 
     def artifact(job, name):
@@ -154,7 +212,8 @@ def create_app(settings=None):
             "endpoint_configured": bool(settings.base_url),
             "max_steps": settings.max_steps,
             "max_run_seconds": settings.max_run_seconds,
-            "repository": "ShopFlow",
+            "repository": Path(settings.base_repo).resolve().name,
+            "worker_slots": settings.worker_slots,
             "runtime": "LangGraph",
             "llm_backend": settings.llm_backend,
         }
@@ -169,7 +228,7 @@ def create_app(settings=None):
     @app.get("/api/jobs")
     def list_jobs():
         return sorted(
-            [get_job(p.stem) for p in jobs.glob("*.json")],
+            [get_job(i) for i in job_ids()],
             key=lambda j: j["created_at"],
             reverse=True,
         )
@@ -197,8 +256,41 @@ def create_app(settings=None):
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         job.update(pid=proc.pid, process_started=psutil.Process(proc.pid).create_time())
-        save(job_path(jid), job)
+        persist(job)
         return job
+
+    def dispatch():
+        if not settings.nl_enabled or not settings.api_key or not store.pending():
+            return
+        try:
+            with RunLock(jobs / ".admission.lock"):
+                current = list_jobs()
+                for item in waiting(current)[: available(current, settings.worker_slots)]:
+                    item.update(status="queued", claimed_at=datetime.now(UTC).isoformat())
+                    persist(item)
+                    try:
+                        launch(item)
+                    except (OSError, psutil.Error):
+                        item.update(status="interrupted", error="无法启动执行进程")
+                        persist(item)
+        except LockBusy:
+            return
+
+    @app.post("/api/jobs/{job_id}/cancel")
+    def cancel(job_id: str):
+        try:
+            with RunLock(jobs / ".admission.lock"):
+                job = get_job(job_id)
+                if job.get("managed") and job["status"] in {"queued", "running"}:
+                    store.cancel(job_id)
+                    return {"job_id": job_id, "status": "cancelling"}
+                if job["status"] != "waiting":
+                    raise HTTPException(409, "仅可取消尚未开始的排队任务")
+                job.update(status="cancelled", finished_at=datetime.now(UTC).isoformat())
+                persist(job)
+                return job
+        except LockBusy as exc:
+            raise HTTPException(409, "调度中，请稍后刷新") from exc
 
     def recovery(job):
         def blocked(reason):
@@ -251,6 +343,12 @@ def create_app(settings=None):
                 job = get_job(job_id)
                 if job["status"] != "interrupted":
                     raise HTTPException(409, "只能恢复已中断的任务")
+                if job.get("managed"):
+                    if store.cancelled(job_id):
+                        raise HTTPException(409, "该任务已取消")
+                    thread = store.get(job["task"]["metadata"]["conversation_id"])
+                    if not thread or thread.get("job_id") != job_id:
+                        raise HTTPException(409, "该会话已结束本次任务")
                 info = recovery(job)
                 if not info["allowed"]:
                     raise HTTPException(409, info["reason"])
@@ -262,7 +360,7 @@ def create_app(settings=None):
                 for key in ("pid", "process_started", "finished_at"):
                     job.pop(key, None)
                 return launch(job)
-        except BlockingIOError as exc:
+        except LockBusy as exc:
             raise HTTPException(409, "任务启动中") from exc
 
     @app.post("/api/jobs", status_code=202)
@@ -270,12 +368,16 @@ def create_app(settings=None):
         return submit(body)
 
     def enqueue(draft, metadata, reserve):
-        body = StartRequest(title=draft.title, description=draft.description,
-                            acceptance_criteria=draft.acceptance_criteria)
+        body = StartRequest(
+            title=draft.title,
+            description=draft.description,
+            acceptance_criteria=draft.acceptance_criteria,
+        )
         return submit(body, metadata, draft.constraints + draft.assumptions, reserve)
 
     if settings.nl_enabled:
         from devpilot.web.conversations import register
+
         register(app, settings, enqueue, get_job)
 
     def submit(body, metadata=None, constraints=None, reserve=None):
@@ -296,7 +398,11 @@ def create_app(settings=None):
             raise HTTPException(400, "请填写标题、描述与逐条验收条件")
         try:
             with RunLock(jobs / ".admission.lock"):
-                if any(j["status"] in {"running", "queued"} for j in list_jobs()):
+                current = list_jobs()
+                delay = bool(waiting(current)) or not available(
+                    current, settings.worker_slots if reserve else 1
+                )
+                if delay and not reserve:
                     raise HTTPException(409, "已有任务正在执行")
                 jid = uuid.uuid4().hex
                 task = (
@@ -341,9 +447,17 @@ def create_app(settings=None):
                     "run_id": None,
                 }
                 if reserve:
-                    reserve(jid)
-                return launch(job)
-        except BlockingIOError as exc:
+                    job.update(managed=True, status="waiting" if delay else "queued")
+                    reserve(job)
+                    if delay:
+                        return job
+                try:
+                    return launch(job)
+                except (OSError, psutil.Error) as exc:
+                    job.update(status="interrupted", error="启动失败，请检查工作台配置")
+                    persist(job)
+                    raise HTTPException(409, job["error"]) from exc
+        except LockBusy as exc:
             raise HTTPException(409, "任务启动中") from exc
 
     @app.get("/api/jobs/{job_id}")

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import { MessagesSquare } from "lucide-react";
 
+import { History, Review } from "./ThreadHistory";
 const fields = {
   title: "标题",
   description: "需求描述",
@@ -9,6 +10,7 @@ const fields = {
   assumptions: "建议假设（确认后也将作为约束）",
 };
 const status = {
+  ready: "可以继续开发",
   clarify: "待补充",
   draft: "待确认",
   answer: "只读回答",
@@ -39,28 +41,50 @@ function draftValue(form) {
   );
 }
 
-export default function Conversation({ api, post, active, onJob, linked }) {
+export default function Conversation({
+  api,
+  post,
+  jobs,
+  job,
+  refresh,
+  onJob,
+  linked,
+  clearJob,
+}) {
   const [c, setC] = useState(null),
     [text, setText] = useState(""),
     [form, setForm] = useState({}),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const pending = useRef(null);
+  const [visible, show] = useState(12);
   const path = "/conversations";
   const id = c?.id;
   const url = path + "/" + id;
   const dirty =
     JSON.stringify(form) !== JSON.stringify(flatten(c?.result?.draft));
   function display(data) {
+    show(12);
     setC(data);
     setForm(flatten(data?.result?.draft));
     setError("");
     setText("");
+    if (
+      data &&
+      !data.job_id &&
+      !new URLSearchParams(location.search).has("job")
+    )
+      history.replaceState(null, "", "?thread=" + data.id);
     if (data) sessionStorage.setItem("conversation", data.id);
     else sessionStorage.removeItem("conversation");
   }
   useEffect(() => {
-    const last = linked || sessionStorage.getItem("conversation");
+    const params = new URLSearchParams(location.search);
+    if (!linked && params.has("job")) return;
+    const last =
+      linked ||
+      new URLSearchParams(location.search).get("thread") ||
+      sessionStorage.getItem("conversation");
     let alive = true;
     if (last) {
       setBusy(true);
@@ -89,6 +113,26 @@ export default function Conversation({ api, post, active, onJob, linked }) {
     } finally {
       setBusy(false);
     }
+  }
+  function open(id) {
+    run(async () => {
+      const data = id ? await api(path + "/" + id) : null;
+      pending.current = null;
+      if (job?.task?.metadata?.conversation_id !== id) clearJob();
+      history.replaceState(null, "", id ? "?thread=" + id : location.pathname);
+      display(data);
+    });
+  }
+  function rename(title, archived) {
+    run(async () =>
+      display(
+        await api(url, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ revision: c.revision, title, archived }),
+        }),
+      ),
+    );
   }
   function send() {
     run(async () => {
@@ -132,23 +176,50 @@ export default function Conversation({ api, post, active, onJob, linked }) {
       <div className="panel-title">
         <span>
           <MessagesSquare size={17} />
-          自然语言研发 · ShopFlow
+          自然语言研发
         </span>
         <button
           className="secondary"
           disabled={busy}
           onClick={() => {
-            pending.current = null;
-            display(null);
+            if (
+              (dirty || text.trim()) &&
+              !confirm("将丢弃未保存的内容。继续吗？")
+            )
+              return;
+            open(null);
           }}
         >
           新建会话
         </button>
       </div>
       <div className="dialog">
-        {c?.messages.map((m, i) => (
+        <History
+          api={api}
+          c={c}
+          open={open}
+          disabled={busy || dirty || !!text.trim()}
+          restart={(index) => {
+            if (confirm("当前草稿将结束，已验收的历史仍会保留。继续吗？"))
+              run(async () =>
+                display(
+                  await post(url + "/restart", { revision: c.revision, index }),
+                ),
+              );
+          }}
+          rename={rename}
+        />
+        {c?.messages.length > visible && (
+          <button className="secondary" onClick={() => show(visible + 20)}>
+            查看更早消息
+          </button>
+        )}
+        {c?.messages.slice(-visible).map((m, i) => (
           <div key={i} className={"bubble " + m.role}>
-            <b>{m.role === "user" ? "我" : "DevPilot"}</b>
+            <b>
+              {m.role === "user" ? "我" : "DevPilot"}{" "}
+              {m.at && <small>{new Date(m.at).toLocaleString()}</small>}
+            </b>
             {m.content}
           </div>
         ))}
@@ -165,7 +236,7 @@ export default function Conversation({ api, post, active, onJob, linked }) {
             {ref.path}:{ref.line}
           </code>
         ))}
-        {c?.status === "draft" && (
+        {!c?.archived && c?.status === "draft" && (
           <fieldset disabled={busy}>
             <legend>任务草稿</legend>
             {Object.entries(fields).map(([k, label]) => (
@@ -184,7 +255,7 @@ export default function Conversation({ api, post, active, onJob, linked }) {
             </button>
             <button
               className="primary"
-              disabled={dirty || active || !!text.trim()}
+              disabled={dirty || !!text.trim()}
               onClick={launch}
             >
               确认并启动研发
@@ -192,10 +263,13 @@ export default function Conversation({ api, post, active, onJob, linked }) {
           </fieldset>
         )}
         {c?.job_id ? (
-          <button className="secondary" onClick={() => onJob(c.job_id)}>
-            查看关联任务
-          </button>
+          <Review
+            key={c.job_id}
+            {...{ c, jobs, job, onJob, run, display, post, refresh }}
+            disabled={busy}
+          />
         ) : (
+          !c?.archived &&
           c?.status !== "manual" && (
             <>
               <textarea

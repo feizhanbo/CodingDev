@@ -72,12 +72,32 @@ class Model(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-def pair(root, port):
+def pair(root, port, cross_project=False):
     repo = root / "example"
     repo.mkdir()
     (repo / "values.py").write_text("x=1\n")
     (repo / "test_values.py").write_text("def test_one(): assert 1\n")
+    registry = root / "projects.json"
+    if cross_project:
+        second = root / "inventory"
+        second.mkdir()
+        (second / "values.py").write_text("x=2\n")
+        (second / "test_values.py").write_text(
+            "from values import x\ndef test_two(): assert x==2\n"
+        )
+        registry.write_text(
+            json.dumps(
+                [
+                    {
+                        "name": "Inventory",
+                        "root": "inventory",
+                        "test_python": sys.executable,
+                    }
+                ]
+            )
+        )
     settings = Settings(
+        projects_file=str(registry) if cross_project else None,
         _env_file=None,
         api_key="offline",
         base_url=f"http://127.0.0.1:{port}",
@@ -94,10 +114,13 @@ def pair(root, port):
     )
     with TestClient(create_app(settings)) as client:
         jobs = []
-        for _ in range(2):
+        projects = client.get("/api/environment").json()["projects"]
+        for i in range(2):
+            key = projects[i if cross_project else 0]["id"]
             name = "sample_" + uuid.uuid4().hex[:8]
             r = client.post(
-                "/api/conversations", json={"message": name, "key": uuid.uuid4().hex}
+                "/api/conversations",
+                json={"message": name, "key": uuid.uuid4().hex, "project": key},
             )
             url = "/api/conversations/" + r.json()["id"]
             body = {"revision": 1, "key": uuid.uuid4().hex}
@@ -121,6 +144,11 @@ def pair(root, port):
                 json={"job_id": jid, "revision": 1, "accept": True, "checked": [0]},
             )
             assert r.is_success, r.text
+            c = r.json()
+            head = root / "runs" / "versions" / c["head"]
+            expected = "x=2" if cross_project and jid == jobs[1][2] else "x=1"
+            assert (head / "values.py").read_text().strip() == expected
+            assert c["project"] == j["task"]["metadata"]["project"]
             patch = client.get(url + "/export/0")
             assert patch.is_success and name.encode() in patch.content
             assert all(
@@ -134,12 +162,13 @@ def pair(root, port):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--pairs", type=int, default=1)
+    parser.add_argument("--cross-project", action="store_true")
     args = parser.parse_args()
     with ThreadingHTTPServer(("127.0.0.1", 0), Model) as server:
         server.counts = {}
         threading.Thread(target=server.serve_forever, daemon=True).start()
         for i in range(args.pairs):
             with tempfile.TemporaryDirectory() as tmp:
-                pair(Path(tmp), server.server_port)
+                pair(Path(tmp), server.server_port, args.cross_project)
             print(f"{i + 1}/{args.pairs} pairs passed", flush=True)
         server.shutdown()

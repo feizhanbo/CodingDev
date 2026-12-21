@@ -12,6 +12,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 from devpilot.security import permitted_files, process_environment
 from devpilot.storage import tree_bytes
+from devpilot.tools.repo.streaming import content_digest
 from devpilot.verification.evidence import candidate_digest, inventory
 
 
@@ -32,16 +33,42 @@ class Versions:
             raise ValueError("版本已变化，请核对备份")
         return path
 
-    def freeze(self, source, expected=None):
-        if not source.is_dir() or source.resolve() != source:
-            raise ValueError("项目或候选目录不存在")
-        self.root.mkdir(exist_ok=True)
-        files = [
+    def _sources(self, source):
+        return [
             p
             for p in permitted_files(source, source)
             if not p.name.endswith((".pyc", ".pyo", ".db", ".db-journal"))
             and (source != self.project or not p.is_relative_to(self.runs))
         ]
+
+    def project_files(self):
+        if not self.project.is_dir() or self.project.resolve() != self.project:
+            raise ValueError("原仓库不可用")
+        return self._sources(self.project)
+
+    def compare_project(self, initial):
+        """Check local edits against the original source, not our own later changes."""
+        original = inventory(self.open(initial))
+        current = {}
+        total = 0
+        for path in self.project_files():
+            if not path.is_file():
+                raise ValueError("不支持特殊文件")
+            total += path.stat().st_size
+            if total > self.settings.workspace_max_bytes:
+                raise ValueError("项目超过工作区大小上限")
+            current[path.relative_to(self.project).as_posix()] = content_digest(path)
+        changed = sorted(
+            p for p in original.keys() | current.keys() if original.get(p) != current.get(p)
+        )
+        fingerprint = hashlib.sha256(json.dumps(current, sort_keys=True).encode()).hexdigest()
+        return dict(changed=len(changed), paths=changed[:20], digest=fingerprint)
+
+    def freeze(self, source, expected=None):
+        if not source.is_dir() or source.resolve() != source:
+            raise ValueError("项目或候选目录不存在")
+        self.root.mkdir(exist_ok=True)
+        files = self._sources(source)
         size = sum(p.stat().st_size for p in files)
         if (
             size > self.settings.workspace_max_bytes

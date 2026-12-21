@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 
-export function History({ api, c, open, disabled, rename, restart }) {
+export function History({ project, api, c, open, disabled, rename, restart }) {
   const [q, search] = useState(""),
     [archived, archive] = useState(false),
     [rows, set] = useState([]),
@@ -11,7 +11,9 @@ export function History({ api, c, open, disabled, rename, restart }) {
     const timer = setTimeout(
       () =>
         api(
-          "/conversations?limit=21&offset=" +
+          "/conversations?project=" +
+            project +
+            "&limit=21&offset=" +
             20 * page +
             "&archived=" +
             archived +
@@ -33,7 +35,7 @@ export function History({ api, c, open, disabled, rename, restart }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [q, archived, page, c?.revision, c?.id]);
+  }, [project, q, archived, page, c?.revision, c?.id]);
   return (
     <fieldset className="thread-history" disabled={disabled}>
       <legend>研发会话</legend>

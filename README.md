@@ -72,7 +72,7 @@ Git Diff + Delivery Report
 
 ## 持续研发试用
 
-设置 `DEVPILOT_NL_ENABLED=true` 后可以从自然语言草稿开始，核对并接受代码版本，重启后在同一会话继续开发。默认串行，可以为测试资源独立的项目启用双槽。见[操作与迁移](docs/workbench.md)、[阶段设计](docs/current-stage.md)和[验证报告](docs/continuous-validation.md)。
+设置 `DEVPILOT_NL_ENABLED=true` 后可以从自然语言草稿开始，核对并接受代码版本，重启后在同一会话继续开发。支持[多项目登记、切换与环境检查](docs/projects.md)。默认串行，可以为测试资源独立的项目启用双槽。见[操作与迁移](docs/workbench.md)、[阶段设计](docs/current-stage.md)和[验证报告](docs/continuous-validation.md)。
 
 ## Web 工作台
 

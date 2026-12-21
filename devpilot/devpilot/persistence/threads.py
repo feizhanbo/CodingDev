@@ -82,14 +82,15 @@ class ThreadStore:
             row = db.execute("SELECT data FROM threads WHERE id=?", (cid,)).fetchone()
             return json.loads(row[0]) if row else None
 
-    def history(self, q, archived, offset, limit):
+    def history(self, q, archived, offset, limit, project=None, default=None):
         with self.transaction() as db:
             rows = db.execute(
                 """SELECT id,updated,json_extract(data,'$.title'),json_extract(data,'$.status')
                 FROM threads WHERE coalesce(json_extract(data,'$.archived'),0)=?
                 AND instr(lower(json_extract(data,'$.title')),lower(?))>0
+                AND (? IS NULL OR coalesce(json_extract(data,'$.project'),?)=?)
                 ORDER BY updated DESC,id LIMIT ? OFFSET ?""",
-                (archived, q, limit, offset),
+                (archived, q, project, default, project, limit, offset),
             )
             return [dict(id=i, updated=t, title=name, status=s) for i, t, name, s in rows]
 

@@ -15,17 +15,24 @@ from urllib.request import urlopen
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-PYTHON = ROOT / "devpilot/.venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+PYTHON = (
+    ROOT
+    / "devpilot/.venv"
+    / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+)
 
 START = """
 from check_thread_workers import Model,ThreadingHTTPServer,threading
 from devpilot.web.server import create_app
 from devpilot.settings import Settings
-import sys,uvicorn
+import sys,uvicorn,json
+from pathlib import Path
+registry=Path(sys.argv[2]).parent/"projects.json"
+registry.write_text(json.dumps([{"name":"Inventory","root":"inventory","test_python":sys.executable}]))
 server=ThreadingHTTPServer(("127.0.0.1",0),Model)
 server.counts={}
 threading.Thread(target=server.serve_forever,daemon=True).start()
-settings=Settings(_env_file=None,api_key="offline",base_url=f"http://127.0.0.1:{server.server_port}",
+settings=Settings(projects_file=str(registry),_env_file=None,api_key="offline",base_url=f"http://127.0.0.1:{server.server_port}",
     model="offline",llm_backend="openai",nl_enabled=True,base_repo=sys.argv[2],
     workspace_root=sys.argv[3],runs_root=sys.argv[4],test_python=sys.executable,
     max_llm_requests=6,worker_slots=2)
@@ -36,6 +43,10 @@ uvicorn.run(create_app(settings),host="127.0.0.1",port=int(sys.argv[1]),log_leve
 def test_browser(tmp):
     project = tmp / "source"
     project.mkdir()
+    inventory = tmp / "inventory"
+    inventory.mkdir()
+    (inventory / "values.py").write_text("x=2\n")
+    (inventory / "test_values.py").write_text("def test_two(): assert 2\n")
     (project / "values.py").write_text("x=1\n")
     (project / "test_values.py").write_text("def test_one(): assert 1\n")
     with socket.socket() as sock:
@@ -61,9 +72,14 @@ def test_browser(tmp):
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(url)
                 panel = page.locator(".conversation")
+                panel.get_by_label("会话项目").select_option(label="Inventory")
+                panel.get_by_text("检查项目", exact=True).click()
+                expect(panel.get_by_text("项目检查通过")).to_be_visible()
                 panel.get_by_label("自然语言需求").fill("sample_abc012")
                 panel.get_by_text("发送需求", exact=True).click()
-                expect(panel.get_by_label("标题", exact=True)).to_have_value("sample_abc012")
+                expect(panel.get_by_label("标题", exact=True)).to_have_value(
+                    "sample_abc012"
+                )
                 panel.get_by_text("确认并启动研发").click()
                 check = panel.get_by_role("checkbox")
                 expect(check).to_be_visible(timeout=45000)
@@ -77,10 +93,15 @@ def test_browser(tmp):
                 panel = page.locator(".conversation")
                 panel.get_by_label("搜索会话").fill("sample_abc")
                 select = panel.get_by_label("历史会话")
+                expect(select.locator("option")).to_have_count(1)
+                panel.get_by_label("会话项目").select_option(label="Inventory")
                 expect(select.locator("option")).to_have_count(2)
                 select.select_option(index=1)
                 expect(panel.get_by_text("可以继续开发", exact=False)).to_be_visible()
                 page.reload()
+                expect(
+                    panel.get_by_label("会话项目").locator("option:checked")
+                ).to_have_text("Inventory")
                 expect(panel.get_by_text("可以继续开发", exact=False)).to_be_visible()
                 panel.locator("summary").first.click()
                 with page.expect_download() as download:
@@ -91,7 +112,9 @@ def test_browser(tmp):
                 assert archive.value.path().read_bytes().startswith(b"PK")
                 panel.get_by_label("自然语言需求").fill("sample_123abc")
                 panel.get_by_text("发送需求", exact=True).click()
-                expect(panel.get_by_label("标题", exact=True)).to_have_value("sample_123abc")
+                expect(panel.get_by_label("标题", exact=True)).to_have_value(
+                    "sample_123abc"
+                )
                 assert not errors, errors
                 browser.close()
                 print("UI continuation and patch download passed")

@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from devpilot.application.bootstrap import load_issue
+from devpilot.application.projects import Projects
 from devpilot.application.scheduling import available, waiting
 from devpilot.evals.benchmark import resource_root
 from devpilot.persistence.threads import ThreadStore
@@ -66,6 +67,7 @@ def workbench_settings():
 
 def create_app(settings=None):
     settings = settings or workbench_settings()
+    projects = Projects(settings)
     runs = Path(settings.runs_root).resolve()
     jobs = runs / "web-jobs"
     jobs.mkdir(parents=True, exist_ok=True)
@@ -214,6 +216,7 @@ def create_app(settings=None):
             "max_run_seconds": settings.max_run_seconds,
             "repository": Path(settings.base_repo).resolve().name,
             "worker_slots": settings.worker_slots,
+            "projects": projects.public() if settings.nl_enabled else [],
             "runtime": "LangGraph",
             "llm_backend": settings.llm_backend,
         }
@@ -235,17 +238,25 @@ def create_app(settings=None):
 
     def launch(job):
         jid = job["job_id"]
+        try:
+            selected = projects.for_job(job)
+        except ValueError as exc:
+            if job.get("resume"):
+                raise HTTPException(409, str(exc)) from exc
+            job.update(status="failed", error=str(exc), finished_at=datetime.now(UTC).isoformat())
+            persist(job)
+            return job
         job["launch_id"] = uuid.uuid4().hex
         worker_env = {k: v for k, v in os.environ.items() if not k.startswith("DEVPILOT_")}
         worker_env.update(
             {
                 "DEVPILOT_" + k.upper(): str(v)
-                for k, v in settings.model_dump().items()
+                for k, v in selected.model_dump().items()
                 if v is not None
             }
         )
         for key in ("runs_root", "workspace_root", "base_repo"):
-            worker_env["DEVPILOT_" + key.upper()] = str(Path(getattr(settings, key)).resolve())
+            worker_env["DEVPILOT_" + key.upper()] = str(Path(getattr(selected, key)).resolve())
         with (jobs / (jid + ".log")).open("a", encoding="utf-8") as log:
             proc = subprocess.Popen(
                 [sys.executable, "-m", "devpilot.web.worker", str(job_path(jid)), job["launch_id"]],
@@ -378,7 +389,16 @@ def create_app(settings=None):
     if settings.nl_enabled:
         from devpilot.web.conversations import register
 
-        register(app, settings, enqueue, get_job)
+        register(app, settings, enqueue, get_job, projects)
+
+        @app.post("/api/projects/{key}/check")
+        def check_project(key: str):
+            if key not in projects.configs:
+                raise HTTPException(404, "未登记此项目")
+            try:
+                return projects.check(key)
+            except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
+                raise HTTPException(409, "请检查项目路径、链接和解释器配置") from exc
 
     def submit(body, metadata=None, constraints=None, reserve=None):
         if not body.smoke and not settings.api_key:

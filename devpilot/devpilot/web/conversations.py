@@ -16,6 +16,7 @@ from devpilot.storage import LockBusy, RunLock
 
 
 class Create(Contract):
+    project: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     message: Line
     key: str = Field(pattern=r"^[a-zA-Z0-9_-]{16,80}$")
 
@@ -33,6 +34,7 @@ class Edit(Version):
 
 
 class Execute(Version):
+    acknowledge_source: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     key: str = Field(pattern=r"^[a-zA-Z0-9_-]{16,80}$")
 
 
@@ -52,9 +54,18 @@ class Rename(Version):
     archived: bool = False
 
 
-def register(app, settings, enqueue, get_job):
-    service = Threads(settings)
-    store = service.store
+def register(app, settings, enqueue, get_job, projects):
+    services = {key: Threads(config) for key, config in projects.configs.items()}
+    store = services[projects.default].store
+
+    def select(key):
+        if key not in services:
+            raise HTTPException(409, "未登记此项目，请检查工作台配置")
+        return services[key]
+
+    def bound(c):
+        return select(c.get("project", projects.default))
+
     store.migrate()
     root = Path(settings.runs_root).resolve() / "conversations"
 
@@ -96,11 +107,21 @@ def register(app, settings, enqueue, get_job):
             raise HTTPException(400, "请先配置模型 API Key")
         if c["turns"] >= 8:
             raise HTTPException(409, "本轮已达上限，请开始新一轮需求")
-        return service.turn(c, message)
+        return bound(c).turn(c, message)
 
     @app.get("/api/conversations")
-    def listing(q: str = "", archived: bool = False, offset: int = 0, limit: int = 50):
-        return store.history(q, archived, max(0, offset), max(1, min(limit, 100)))
+    def listing(
+        q: str = "",
+        archived: bool = False,
+        offset: int = 0,
+        limit: int = 50,
+        project: str | None = None,
+    ):
+        key = project or projects.default
+        select(key)
+        return store.history(
+            q, archived, max(0, offset), max(1, min(limit, 100)), key, projects.default
+        )
 
     @app.patch("/api/conversations/{cid}")
     def rename(cid: str, body: Rename):
@@ -121,7 +142,7 @@ def register(app, settings, enqueue, get_job):
         with locked(cid):
             c = load(cid)
             check(c, body)
-            return service.restart(c, body.index)
+            return bound(c).restart(c, body.index)
 
     @app.post("/api/conversations/{cid}/review")
     def review(cid: str, body: Review):
@@ -129,13 +150,14 @@ def register(app, settings, enqueue, get_job):
             c = load(cid)
             if c["revision"] != body.revision or c.get("job_id") != body.job_id:
                 raise HTTPException(409, "请刷新后重新核对任务")
-            return service.review(c, get_job(body.job_id), body.accept, body.checked, body.note)
+            return bound(c).review(c, get_job(body.job_id), body.accept, body.checked, body.note)
 
     @app.get("/api/conversations/{cid}/export/{index}")
     def export(cid: str, index: int, cumulative: bool = False, bundle: bool = False):
         c = load(cid)
         if not 0 <= index < len(c.get("history", [])) or not c["history"][index].get("snapshot"):
             raise HTTPException(404, "找不到已接受的版本")
+        service = bound(c)
         item = c["history"][index]
         with locked(cid):
             if bundle:
@@ -155,15 +177,27 @@ def register(app, settings, enqueue, get_job):
 
     @app.post("/api/conversations")
     def create(body: Create):
+        key = body.project or projects.default
+        select(key)
         cid = hashlib.sha256(body.key.encode()).hexdigest()[:32]
         with locked(cid):
             if store.get(cid):
                 c = load(cid)
-                if c["messages"][0]["content"] != redact(body.message, (settings.api_key,)):
+                if c.get("project", projects.default) != key or c["messages"][0][
+                    "content"
+                ] != redact(body.message, (settings.api_key,)):
                     raise HTTPException(409, "请求标识已使用")
                 return c
             return turn(
-                dict(id=cid, revision=0, messages=[], metrics=[], turns=0, clarifications=0),
+                dict(
+                    id=cid,
+                    project=key,
+                    revision=0,
+                    messages=[],
+                    metrics=[],
+                    turns=0,
+                    clarifications=0,
+                ),
                 body.message,
             )
 
@@ -200,6 +234,14 @@ def register(app, settings, enqueue, get_job):
             save(c)
             return c
 
+    @app.get("/api/conversations/{cid}/source")
+    def source(cid: str):
+        with locked(cid):
+            c = load(cid)
+            if not c.get("initial"):
+                raise HTTPException(409, "未生成初始版本")
+            return bound(c).versions.compare_project(c["initial"])
+
     @app.post("/api/conversations/{cid}/execute", status_code=202)
     def execute(cid: str, body: Execute):
         with locked(cid):
@@ -220,4 +262,11 @@ def register(app, settings, enqueue, get_job):
                 c.update(job_id=job["job_id"], execution_key=body.key, status="submitted")
                 save(c, job)
 
-            return enqueue(draft, service.prepare(c), reserve)
+            service = bound(c)
+            meta = service.prepare(c)
+            diff = service.versions.compare_project(c["initial"])
+            if diff["changed"] and body.acknowledge_source != diff["digest"]:
+                raise HTTPException(409, "本地项目已变化，请重新检查并确认会话版本")
+            meta["source_digest"] = diff["digest"]
+            meta["project_name"] = projects.names[service.key]
+            return enqueue(draft, meta, reserve)

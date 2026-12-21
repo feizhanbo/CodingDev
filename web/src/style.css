@@ -1048,3 +1048,5 @@ button:hover:not(:disabled) {
 .thread-history summary {cursor:pointer}
 .thread-history a {color:#2259b5}
 .conversation input[type=checkbox] {width:auto}
+.conversation .inspection { padding: 12px 16px; border-radius: 8px; border: 1px solid #d6dfed; background: #f7faff; }
+.conversation .inspection small { display: block; margin-top: 4px; }

@@ -58,6 +58,7 @@ const phaseLabel = {
   completed: "执行完成",
 };
 function App() {
+  const [threadProject, setThreadProject] = useState(null);
   const [tasks, setTasks] = useState([]),
     [env, setEnv] = useState({}),
     [jobs, setJobs] = useState([]),
@@ -321,6 +322,8 @@ function App() {
                 <span>
                   <strong>{j.task.title}</strong>
                   <small>
+                    {j.task.metadata?.project_name &&
+                      j.task.metadata.project_name + " · "}
                     {j.mode === "smoke"
                       ? "流程自检"
                       : j.mode === "unknown"
@@ -351,7 +354,10 @@ function App() {
       <main>
         <header>
           <span>
-            工作空间 <ChevronRight size={14} /> {env.repository}{" "}
+            工作空间 <ChevronRight size={14} />{" "}
+            {job?.task?.metadata?.project_name ||
+              (!job && threadProject) ||
+              env.repository}{" "}
             <ChevronRight size={14} />
             <b>研发任务</b>
           </span>
@@ -385,13 +391,37 @@ function App() {
             <button onClick={() => setError("")}>关闭</button>
           </div>
         )}
-        {env.nl_enabled && <Conversation api={api} post={post} jobs={jobs} job={job} refresh={refresh} clearJob={clearJob} linked={job?.task?.metadata?.conversation_id} onJob={(id)=>{choose(id);refresh();}}/>}
+        {env.nl_enabled && (
+          <Conversation
+            onProject={setThreadProject}
+            projects={env.projects}
+            api={api}
+            post={post}
+            jobs={jobs}
+            job={job}
+            refresh={refresh}
+            clearJob={clearJob}
+            linked={job?.task?.metadata?.conversation_id}
+            onJob={(id) => {
+              choose(id);
+              refresh();
+            }}
+          />
+        )}
         <div className="metrics">
           <Metric
             icon={<GitBranch size={19} />}
             label="目标项目"
-            value={env.repository}
-            detail="订单服务 · Python / FastAPI"
+            value={
+              job?.task?.metadata?.project_name ||
+              (!job && threadProject) ||
+              env.repository
+            }
+            detail={
+              job?.managed || (!job && threadProject)
+                ? "当前会话项目"
+                : "经典任务默认项目"
+            }
           />
           <Metric
             icon={<Activity size={19} />}
@@ -461,7 +491,7 @@ function App() {
                   流程自检：计算器修复
                 </option>
               )}
-              <option value="custom">自定义项目需求</option>
+              <option value="custom">自定义项目需求（{env.repository}）</option>
             </select>
             {selected === "custom" && !job ? (
               <div className="custom">

@@ -42,6 +42,8 @@ function draftValue(form) {
 }
 
 export default function Conversation({
+  projects,
+  onProject,
   api,
   post,
   jobs,
@@ -51,6 +53,18 @@ export default function Conversation({
   linked,
   clearJob,
 }) {
+  const defaultId = projects.find((p) => p.default).id;
+  const [project, setProject] = useState(
+    () =>
+      projects.find((p) => p.id === sessionStorage.getItem("activeProject"))
+        ?.id || defaultId,
+  );
+  const selected = projects.find((p) => p.id === project);
+  const [inspection, inspect] = useState(null);
+  useEffect(() => {
+    onProject(selected?.name);
+    inspect(null);
+  }, [project, onProject, selected]);
   const [c, setC] = useState(null),
     [text, setText] = useState(""),
     [form, setForm] = useState({}),
@@ -65,6 +79,11 @@ export default function Conversation({
     JSON.stringify(form) !== JSON.stringify(flatten(c?.result?.draft));
   function display(data) {
     show(12);
+    if (data) {
+      const key = data.project || defaultId;
+      setProject(key);
+      sessionStorage.setItem("activeProject", key);
+    }
     setC(data);
     setForm(flatten(data?.result?.draft));
     setError("");
@@ -123,6 +142,14 @@ export default function Conversation({
       display(data);
     });
   }
+  function switchProject(key) {
+    pending.current = null;
+    clearJob();
+    setProject(key);
+    sessionStorage.setItem("activeProject", key);
+    history.replaceState(null, "", location.pathname);
+    display(null);
+  }
   function rename(title, archived) {
     run(async () =>
       display(
@@ -137,8 +164,11 @@ export default function Conversation({
   function send() {
     run(async () => {
       const message = text.trim();
-      if (pending.current?.message !== message)
-        pending.current = { message, key: crypto.randomUUID() };
+      if (
+        pending.current?.message !== message ||
+        pending.current?.project !== project
+      )
+        pending.current = { message, project, key: crypto.randomUUID() };
       display(
         id
           ? await post(url + "/messages", { message, revision: c.revision })
@@ -163,7 +193,20 @@ export default function Conversation({
   }
   function launch() {
     run(async () => {
+      const source = await api(url + "/source");
+      if (
+        source.changed &&
+        !confirm(
+          "本地项目与会话初始版本有 " +
+            source.changed +
+            " 个文件不同（最多显示 20 个）：\n" +
+            source.paths.join("\n") +
+            "\n本次开发将继续使用会话版本，忽略外部修改。要采用本地最新代码，请取消并新建会话。是否继续？",
+        )
+      )
+        return;
       const j = await post(url + "/execute", {
+        acknowledge_source: source.digest,
         revision: c.revision,
         key: id + "_" + c.revision,
       });
@@ -194,21 +237,77 @@ export default function Conversation({
         </button>
       </div>
       <div className="dialog">
-        <History
-          api={api}
-          c={c}
-          open={open}
-          disabled={busy || dirty || !!text.trim()}
-          restart={(index) => {
-            if (confirm("当前草稿将结束，已验收的历史仍会保留。继续吗？"))
-              run(async () =>
-                display(
-                  await post(url + "/restart", { revision: c.revision, index }),
-                ),
-              );
-          }}
-          rename={rename}
-        />
+        <div className="thread-tools">
+          <label htmlFor="thread-project">会话项目</label>
+          <select
+            id="thread-project"
+            value={project}
+            disabled={busy || dirty || !!text.trim()}
+            onChange={(e) => switchProject(e.target.value)}
+          >
+            {!selected && (
+              <option value={project} disabled>
+                原项目未登记
+              </option>
+            )}
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {p.default ? "（默认）" : ""}
+              </option>
+            ))}
+          </select>
+          {selected && (
+            <button
+              className="secondary"
+              disabled={busy}
+              onClick={() =>
+                run(async () =>
+                  inspect(await post("/projects/" + project + "/check", {})),
+                )
+              }
+            >
+              检查项目
+            </button>
+          )}
+          <small>切换后可打开该项目的历史会话，已有任务继续运行。</small>
+        </div>
+        {inspection && (
+          <div className="inspection" role="status">
+            <b>{inspection.issues.length ? "项目需要检查" : "项目检查通过"}</b>
+            {inspection.modules} 个 Python 源文件 · {inspection.tests}{" "}
+            个测试文件 · {Math.ceil(inspection.bytes / 1024)} KB
+            {inspection.issues.map((x) => (
+              <div key={x}>{x}</div>
+            ))}
+            <small>仅检查文件与 pytest 环境，未运行测试。</small>
+          </div>
+        )}
+        {!selected && (
+          <div role="alert">请恢复原项目配置，或切换到其他项目。</div>
+        )}
+        {selected && (
+          <History
+            project={project}
+            key={project}
+            api={api}
+            c={c}
+            open={open}
+            disabled={busy || dirty || !!text.trim()}
+            restart={(index) => {
+              if (confirm("当前草稿将结束，已验收的历史仍会保留。继续吗？"))
+                run(async () =>
+                  display(
+                    await post(url + "/restart", {
+                      revision: c.revision,
+                      index,
+                    }),
+                  ),
+                );
+            }}
+            rename={rename}
+          />
+        )}
         {c?.messages.length > visible && (
           <button className="secondary" onClick={() => show(visible + 20)}>
             查看更早消息
@@ -236,7 +335,7 @@ export default function Conversation({
             {ref.path}:{ref.line}
           </code>
         ))}
-        {!c?.archived && c?.status === "draft" && (
+        {selected && !c?.archived && c?.status === "draft" && (
           <fieldset disabled={busy}>
             <legend>任务草稿</legend>
             {Object.entries(fields).map(([k, label]) => (
@@ -262,7 +361,7 @@ export default function Conversation({
             </button>
           </fieldset>
         )}
-        {c?.job_id ? (
+        {!selected ? null : c?.job_id ? (
           <Review
             key={c.job_id}
             {...{ c, jobs, job, onJob, run, display, post, refresh }}

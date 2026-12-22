@@ -6,6 +6,7 @@ import time
 import openai
 from pydantic import ValidationError
 
+from devpilot.llm import meter
 from devpilot.llm.protocol import provider_options
 
 CLASSIFY = """You handle local Python development requests. Reply in the user's language.
@@ -43,6 +44,7 @@ def request_json(settings, prompt, payload, schema, metrics):
             record = {"stage": schema.__name__, "attempt": attempt + 1, "tokens": None}
             metrics.append(record)
             try:
+                meter.admit([{"content": system}, {"content": body}], config.max_tokens)
                 response = client.chat.completions.create(
                     model=config.model,
                     temperature=config.temperature,
@@ -56,6 +58,10 @@ def request_json(settings, prompt, payload, schema, metrics):
                 )
                 if response.usage:
                     record["tokens"] = response.usage.total_tokens
+                meter.settle(
+                    record["tokens"], getattr(response.usage, "prompt_tokens", None),
+                    getattr(response.usage, "completion_tokens", None),
+                )
                 result = schema.model_validate_json(response.choices[0].message.content or "")
                 record["status"] = "ok"
                 return result

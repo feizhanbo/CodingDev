@@ -20,7 +20,7 @@ class Turn(TypedDict, total=False):
     read_only: bool
 
 
-def intake(settings, messages, metrics):
+def intake(settings, messages, metrics, *, classify_only=False):
     def classify(state):
         root = Path(settings.base_repo).resolve()
         sources = project_sources(settings, state["messages"][-1]["content"])
@@ -56,6 +56,9 @@ def intake(settings, messages, metrics):
 
     def respond(state):
         return {"answer": answer_question(settings, state["result"]["goal"], metrics)}
+
+    if classify_only:
+        return classify({"messages": messages})
 
     g = StateGraph(Turn)
     g.add_node("classify", classify)

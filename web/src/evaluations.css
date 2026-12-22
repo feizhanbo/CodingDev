@@ -1,0 +1,141 @@
+.evaluation-page {
+  max-width: 1320px;
+  margin: auto;
+  padding: 32px clamp(16px, 4vw, 60px);
+  color: #243654;
+}
+.evaluation-page :is(h1, a, button),
+.eval-bar {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.evaluation-page :is(a, button) {
+  border: 0;
+  background: transparent;
+  color: #364bc8;
+  font-weight: 600;
+  font-size: 14px;
+  padding: 6px 0;
+}
+.eval-bar {
+  justify-content: space-between;
+}
+.evaluation-page h1 {
+  margin: 30px 0 4px;
+  font-size: 26px;
+}
+.evaluation-page p {
+  font-size: 14px;
+  color: #576985;
+  line-height: 1.6;
+}
+.eval-filter,
+.eval-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 12px;
+  margin: 22px 0;
+}
+.eval-filter label,
+.eval-metrics > div {
+  font-size: 13px;
+  color: #546683;
+}
+.eval-filter select {
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  font-size: 14px;
+  border-radius: 8px;
+  padding: 9px;
+  background: white;
+  border: 1px solid #d6deeb;
+}
+.eval-metrics > div,
+.eval-table {
+  background: white;
+  border: 1px solid #dce3ef;
+  border-radius: 12px;
+  padding: 18px;
+}
+.eval-metrics strong {
+  display: block;
+  font-size: clamp(16px, 2vw, 23px);
+  margin-top: 10px;
+  color: #152749;
+  font-variant-numeric: tabular-nums;
+}
+.eval-table {
+  overflow: auto;
+  padding: 0;
+}
+.eval-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 14px;
+  white-space: nowrap;
+}
+.eval-table :is(th, td) {
+  padding: 14px;
+  border-bottom: 1px solid #e8edf5;
+}
+.eval-table th {
+  background: #edf2fa;
+  color: #455977;
+  font-size: 13px;
+}
+.eval-table small {
+  display: block;
+  color: #586d89;
+  margin-top: 5px;
+}
+.eval-table [data-state] {
+  padding: 4px 9px;
+  border-radius: 6px;
+  background: #eff3fb;
+  font-size: 13px;
+}
+.eval-table [data-state="PASS"] {
+  color: #146149;
+  background: #e1f6ee;
+}
+.eval-table :is([data-state="ERROR"], [data-state="FAIL"]),
+.evaluation-page .eval-alert {
+  color: #9a3619;
+  background: #fff0e8;
+}
+.eval-proof,
+.evaluation-page .eval-alert,
+.eval-table p {
+  padding: 14px;
+}
+.eval-proof {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 2;
+  color: #435579;
+  background: #f5f8fd;
+  border-left: 3px solid #5267ed;
+}
+.eval-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #4354bc;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+@media (max-width: 650px) {
+  .eval-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+  .eval-link svg {
+    display: none;
+  }
+  .shell main header .local-tag {
+    display: none;
+  }
+}

@@ -8,6 +8,7 @@ from typing import Any
 
 import openai
 
+from devpilot.llm import meter
 from devpilot.llm.base import (
     LLMClient,
     LLMMessage,
@@ -57,12 +58,14 @@ class OpenAIClient(LLMClient):
         self.last_request = record
         try:
             # Runtime owns retries so every transport attempt is observable.
+            meter.admit(kwargs["messages"], self._config.max_tokens)
             completion = await self._client.chat.completions.create(**kwargs)
             record.model = completion.model
             if completion.usage is not None:
                 record.input_tokens = completion.usage.prompt_tokens
                 record.output_tokens = completion.usage.completion_tokens
                 record.total_tokens = completion.usage.total_tokens
+            meter.settle(record.total_tokens, record.input_tokens, record.output_tokens)
             record.status = "parse_error"
             raw_content = completion.choices[0].message.content or "{}"
             decision = self._parse_decision(raw_content)

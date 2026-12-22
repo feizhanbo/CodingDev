@@ -1,3 +1,4 @@
+import Evaluations from "./Evaluations";
 import PlanProgress from "./PlanProgress";
 import Conversation from "./Conversation";
 import React, { useState, useEffect, useRef } from "react";
@@ -468,6 +469,10 @@ function App() {
             <Layers size={16} /> 工作空间 <ChevronRight size={14} />{" "}
             <b>研发工作台</b>
           </span>
+          <a href="?view=evaluations" className="eval-link">
+            <ChartNoAxesColumn size={16} />
+            评测中心
+          </a>
           <span className="local-tag">
             <span className="online" /> 仅本机运行
           </span>
@@ -1354,4 +1359,10 @@ function Event({ event: e, index }) {
     </article>
   );
 }
-createRoot(document.getElementById("root")).render(<App />);
+createRoot(document.getElementById("root")).render(
+  new URLSearchParams(location.search).get("view") === "evaluations" ? (
+    <Evaluations api={api} />
+  ) : (
+    <App />
+  ),
+);

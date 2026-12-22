@@ -212,6 +212,12 @@ def create_app(settings=None):
             return None
         return path
 
+    @app.get("/api/evaluations")
+    def evaluations():
+        from devpilot.evals.batches import dashboard
+
+        return json.loads(redact(json.dumps(dashboard(runs)), (settings.api_key,)))
+
     @app.get("/api/environment")
     def environment():
         return {

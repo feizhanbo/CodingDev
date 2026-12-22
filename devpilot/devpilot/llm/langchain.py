@@ -6,6 +6,7 @@ import uuid
 
 from langchain_core.callbacks import AsyncCallbackHandler
 
+from devpilot.llm import meter
 from devpilot.llm.base import LLMClient, LLMRequestRecord, LLMResponse
 from devpilot.llm.decision_parser import parse_decision
 from devpilot.llm.protocol import SCHEMA_HINT, prepare_messages, provider_options
@@ -53,6 +54,7 @@ class LangChainLLMClient(LLMClient):
         events = _RequestEvents()
         try:
             # Tracing remains local even if the shell enables LangSmith globally.
+            meter.admit(prepared, self._config.max_tokens)
             with tracing_context(enabled=False):
                 response = await self._model.ainvoke(prepared, config={"callbacks": [events]})
             record.model = response.response_metadata.get("model_name") or self._config.model
@@ -61,6 +63,7 @@ class LangChainLLMClient(LLMClient):
                 record.input_tokens = usage.get("input_tokens")
                 record.output_tokens = usage.get("output_tokens")
                 record.total_tokens = usage.get("total_tokens")
+            meter.settle(record.total_tokens, record.input_tokens, record.output_tokens)
             record.status = "parse_error"
             raw = response.content
             if not isinstance(raw, str):

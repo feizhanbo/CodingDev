@@ -17,6 +17,7 @@ from rich.table import Table
 from devpilot.application.factory import create_runtime
 from devpilot.domain.result import AgentRunResult
 from devpilot.domain.task import DevelopmentTask
+from devpilot.evals.batch_cli import app as batch_app
 from devpilot.runtime.contracts import RunRequest
 from devpilot.settings import Settings
 
@@ -45,6 +46,7 @@ from devpilot.application.bootstrap import (  # noqa: E402, F401
 
 skills_app = typer.Typer(help="Inspect bundled skills")
 app.add_typer(skills_app, name="skills")
+app.add_typer(batch_app, name="batch")
 
 
 def _catalog():

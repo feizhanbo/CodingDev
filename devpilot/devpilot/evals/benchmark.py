@@ -40,10 +40,11 @@ def _safe_child(root: Path, relative: str) -> Path:
     return candidate
 
 
-def _run_git(repo: Path, *args: str) -> str:
+def _run_git(repo: Path, *args: str, stdin: bytes | None = None) -> str:
     result = capture_process(
         ["git", *args],
         cwd=repo,
+        stdin=stdin,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -73,8 +74,10 @@ def apply_dataset_patch(repo: Path, issue_id: str, kind: str) -> None:
     if digest(content) != manifest["issues"][issue_id][f"{kind}_patch_sha256"]:
         raise ValueError(f"Corrupt {issue_id} {kind} patch")
     if content.strip():
-        _run_git(repo, "apply", "--check", str(patch))
-        _run_git(repo, "apply", str(patch))
+        # Apply exactly the normalized text checked above, even on CRLF checkouts.
+        payload = content.encode("utf-8")
+        _run_git(repo, "apply", "--check", "-", stdin=payload)
+        _run_git(repo, "apply", "-", stdin=payload)
 
 
 def prepare_task(base_repo: Path, destination: Path, issue_id: str) -> dict:
@@ -110,10 +113,25 @@ def prepare_task(base_repo: Path, destination: Path, issue_id: str) -> dict:
     }
 
 
+def _record_suite(candidate, task, suite, snapshot):
+    from devpilot.evals.acceptance import benchmark_coverage
+    from devpilot.verification.evidence import candidate_digest
+
+    if candidate_digest(candidate) != snapshot:
+        raise ValueError("Benchmark candidate changed during verification")
+    report = dict(suite.model_dump(), candidate_sha256=snapshot)
+    report["acceptance_coverage"] = benchmark_coverage(task, snapshot, report, [])
+    return report
+
+
 def validate_benchmark(
     base_repo: Path, output: Path, python: str, *, performance: bool = False
 ) -> dict:
     """Prove each defect is detectable and reference fix passes hidden+visible suites."""
+    from devpilot.application.bootstrap import load_issue
+    from devpilot.evals.acceptance import complete_cases
+    from devpilot.verification.evidence import candidate_digest
+
     output.mkdir(parents=True, exist_ok=True)
     summary = {
         "schema_version": 1,
@@ -133,11 +151,15 @@ def validate_benchmark(
         try:
             entry["starting_point"] = prepare_task(base_repo, candidate, issue_id)
             hidden_source = resource_root() / "hidden_tests" / issue_id
+            task = load_issue(str(resource_root() / "issues" / f"{issue_id}.yaml"))
+
+            original = candidate_digest(candidate)
             negative = run_independent_suite(candidate, hidden_source, folder / "negative", python)
-            entry["negative"] = negative.model_dump()
+            entry["negative"] = _record_suite(candidate, task, negative, original)
             apply_dataset_patch(candidate, issue_id, "reference")
+            reference = candidate_digest(candidate)
             positive = run_independent_suite(candidate, hidden_source, folder / "positive", python)
-            entry["positive"] = positive.model_dump()
+            entry["positive"] = _record_suite(candidate, task, positive, reference)
             visible = run_independent_suite(
                 candidate, candidate / "tests", folder / "visible", python
             )
@@ -146,6 +168,10 @@ def validate_benchmark(
                 negative.status == "FAIL"
                 and negative.assertion_failures > 0
                 and negative.errors == 0
+                and any(
+                    row["status"] == "failed" for row in entry["negative"]["acceptance_coverage"]
+                )
+                and complete_cases(entry["positive"]["acceptance_coverage"])
                 and positive.status == "PASS"
                 and positive.skipped == 0
                 and visible.status == "PASS"
@@ -155,8 +181,12 @@ def validate_benchmark(
                 perf = run_independent_suite(
                     candidate, hidden_source, folder / "performance", python, performance=True
                 )
-                entry["performance"] = perf.model_dump()
-                entry["passed"] = entry["passed"] and perf.status == "PASS"
+                entry["performance"] = _record_suite(candidate, task, perf, reference)
+                entry["passed"] = (
+                    entry["passed"]
+                    and perf.status == "PASS"
+                    and complete_cases(entry["performance"]["acceptance_coverage"], "performance")
+                )
         except Exception as exc:
             entry.update(passed=False, error=str(exc))
         summary["issues"][issue_id] = entry

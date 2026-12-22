@@ -5,6 +5,7 @@ import json
 import re
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import HTTPException, Response
 from pydantic import Field
@@ -41,6 +42,9 @@ class Execute(Version):
 class Review(Version):
     job_id: str
     accept: bool
+    criterion_notes: list[Annotated[str, Field(max_length=500)]] = Field(
+        default_factory=list, max_length=30
+    )
     checked: list[int] = Field(default_factory=list, max_length=30)
     note: str = Field(default="", max_length=2000)
 
@@ -150,7 +154,9 @@ def register(app, settings, enqueue, get_job, projects):
             c = load(cid)
             if c["revision"] != body.revision or c.get("job_id") != body.job_id:
                 raise HTTPException(409, "请刷新后重新核对任务")
-            return bound(c).review(c, get_job(body.job_id), body.accept, body.checked, body.note)
+            return bound(c).review(
+                c, get_job(body.job_id), body.accept, body.checked, body.note, body.criterion_notes
+            )
 
     @app.get("/api/conversations/{cid}/export/{index}")
     def export(cid: str, index: int, cumulative: bool = False, bundle: bool = False):

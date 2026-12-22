@@ -22,6 +22,8 @@ def probe(repo, python, output):
             env=process_environment(),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=45,
         )
         if result.returncode or not output.exists():
@@ -82,6 +84,8 @@ def compare_run(job, settings):
         coverage = original.get("acceptance_coverage") if expected_sha else None
         if (
             expected_sha
+            and evaluation.get("run_id") == job["run_id"]
+            and evaluation.get("issue_id") == original.get("task_id") == "DEV-001"
             and evaluation.get("verification", {}).get("candidate_sha256") == expected_sha
         ):
             coverage = evaluation.get("acceptance_coverage") or coverage
@@ -112,6 +116,9 @@ def compare_run(job, settings):
                     continue
                 case = cases[probes[names[0]]]
                 verdict = case["passed"]
+                # A single probe cannot replace a failed or more comprehensive suite.
+                if item.get("method") == "hidden" and verdict is not False:
+                    continue
                 item.update(
                     status={True: "verified", False: "failed", None: "uncovered"}[verdict],
                     checks=["business_probe"],

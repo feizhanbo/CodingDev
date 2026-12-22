@@ -17,7 +17,19 @@ import {
   AlertCircle,
   RefreshCw,
   FlaskConical,
-  SquareCode,
+  Search,
+  Plus,
+  Check,
+  ArrowDown,
+  ListFilter,
+  Cpu,
+  FolderGit2,
+  ClipboardCheck,
+  Code2,
+  ChartNoAxesColumn,
+  LayoutDashboard,
+  Radio,
+  SlidersHorizontal,
 } from "lucide-react";
 import "./style.css";
 const api = async (path, options) => {
@@ -42,7 +54,8 @@ const post = (path, body) =>
     body: JSON.stringify(body),
   });
 const statusLabel = {
-  waiting:"排队中", cancelled:"已取消",
+  waiting: "排队中",
+  cancelled: "已取消",
   queued: "准备启动",
   running: "正在执行",
   completed: "执行完成",
@@ -59,6 +72,10 @@ const phaseLabel = {
   completed: "执行完成",
 };
 function App() {
+  const [query, setQuery] = useState("");
+  const [issuesOnly, setIssuesOnly] = useState(false);
+  const [follow, setFollow] = useState(true);
+  const timeline = useRef(null);
   const [threadProject, setThreadProject] = useState(null);
   const [skills, setSkills] = useState([]),
     [skillChoice, setSkillChoice] = useState("default");
@@ -97,8 +114,11 @@ function App() {
         setTasks(t);
         setEnv(e);
         setJobs(j);
-        const running = j.find((item) => ["queued", "running", "waiting"].includes(item.status));
-        if (running && !jobId && !selection.current && !e.nl_enabled) choose(running.job_id);
+        const running = j.find((item) =>
+          ["queued", "running", "waiting"].includes(item.status),
+        );
+        if (running && !jobId && !selection.current && !e.nl_enabled)
+          choose(running.job_id);
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -141,8 +161,7 @@ function App() {
         cursor.current = e.offset;
         setDiff(d);
         refresh();
-        if (running || e.events.length === 500)
-          timer = setTimeout(poll, 1000);
+        if (running || e.events.length === 500) timer = setTimeout(poll, 1000);
       } catch (e) {
         if (alive) {
           setError(e.message);
@@ -174,6 +193,11 @@ function App() {
   const clearJob = () => {
     selection.current = null;
     setJobId(null);
+    setReplay(false);
+    setPlaying(false);
+    setIssuesOnly(false);
+    setFollow(true);
+    setTab("verification");
     setJob(null);
     setEvents([]);
     setDiff({});
@@ -182,6 +206,10 @@ function App() {
     history.replaceState(null, "", id ? "?job=" + id : location.pathname);
     selection.current = id;
     setJobId(id);
+    setQuery("");
+    setIssuesOnly(false);
+    setFollow(true);
+    setTab("verification");
     setReplay(false);
     setPlaying(false);
     setPosition(0);
@@ -260,7 +288,9 @@ function App() {
     }
   };
   const task = job?.task || tasks.find((t) => t.id === selected),
-    active = jobs.some((j) => ["queued", "running", "waiting"].includes(j.status)),
+    active = jobs.some((j) =>
+      ["queued", "running", "waiting"].includes(j.status),
+    ),
     visible = replay ? events.slice(0, position) : events,
     result = job?.result,
     verifiedComparison =
@@ -273,20 +303,33 @@ function App() {
     binding = record?.binding ?? job?.skill_binding,
     coverage =
       (verifiedComparison && job.comparison.acceptance_coverage) ||
-      job?.evaluation?.acceptance_coverage || result?.acceptance_coverage || [],
+      (result?.verification?.candidate_sha256 &&
+        job.evaluation?.run_id === result.run_id &&
+        job.evaluation?.issue_id === result.task_id &&
+        job.evaluation?.verification?.candidate_sha256 ===
+          result.verification.candidate_sha256 &&
+        job.evaluation?.acceptance_coverage) ||
+      result?.acceptance_coverage ||
+      [],
     diff = diffInfo.diff,
     evaluation = job?.evaluation;
   const requests = Array.isArray(job?.requests) ? job.requests : [];
   const reported = requests.filter((r) => Number.isFinite(r.total_tokens));
-  const tokenUsage = evaluation?.token_usage ?? (reported.length
-    ? reported.reduce((sum, r) => sum + r.total_tokens, 0) +
-      (reported.length < requests.length ? `（部分，${reported.length}/${requests.length} 次）` : "")
-    : job?.mode === "smoke" ? "不适用" : "未获取");
+  const tokenUsage =
+    evaluation?.token_usage ??
+    (reported.length
+      ? reported.reduce((sum, r) => sum + r.total_tokens, 0) +
+        (reported.length < requests.length
+          ? `（部分，${reported.length}/${requests.length} 次）`
+          : "")
+      : job?.mode === "smoke"
+        ? "不适用"
+        : "未获取");
   const latestPhase = [...visible]
     .reverse()
     .find((e) => e.data?.to || e.data?.phase);
   const phase = latestPhase?.data?.to || latestPhase?.data?.phase;
-  const stage = {
+  const stageIndex = {
     understanding: 0,
     exploring: 1,
     planning: 2,
@@ -294,7 +337,42 @@ function App() {
     repairing: 3,
     verifying: 4,
     completed: 5,
-  }[phase];
+  };
+  const stage = stageIndex[phase];
+  const visited = new Set(
+    visible.map((e) => stageIndex[e.data?.to || e.data?.phase]),
+  );
+  const finished = (i) =>
+    visited.has(i) && (i < stage || phase === "completed");
+  const chosenSkill = skills.find((m) => m.name === skillChoice);
+  const matches = jobs.filter((j) =>
+    [
+      j.task.title,
+      j.task.id,
+      j.model,
+      j.run_id,
+      j.task.metadata?.project_name,
+    ].some((value) =>
+      value?.toLowerCase().includes(query.trim().toLowerCase()),
+    ),
+  );
+  const live = ["running", "queued", "waiting"].includes(job?.status);
+  const issues = visible.filter(isIssue).length;
+  useEffect(() => {
+    const node = timeline.current;
+    if (node && follow && (live || replay || result))
+      node.scrollTop = node.scrollHeight;
+  }, [visible.length, follow, live, replay, result, issuesOnly]);
+  function newTask() {
+    clearJob();
+    setSelected("custom");
+    setQuery("");
+    setSkillChoice("default");
+    history.replaceState(null, "", location.pathname);
+    requestAnimationFrame(() =>
+      document.querySelector(".custom input")?.focus(),
+    );
+  }
   return (
     <div className="shell">
       <aside className="sidebar">
@@ -304,9 +382,12 @@ function App() {
           </span>
           DevPilot<span className="version">V1</span>
         </a>
-        <div className="workspace-label">LOCAL WORKSPACE</div>
+        <button className="new-task" onClick={newTask}>
+          <Plus size={17} />
+          新建任务
+        </button>
         <div className="nav active">
-          <Layers size={18} />
+          <LayoutDashboard size={17} />
           研发工作台
           <span className="nav-dot" />
         </div>
@@ -320,15 +401,23 @@ function App() {
             <RefreshCw size={13} />
           </button>
         </div>
+        <label className="history-search">
+          <Search size={16} />
+          <input
+            type="search"
+            value={query}
+            placeholder="搜索运行记录"
+            aria-label="搜索运行记录"
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
         <div className="history">
           {jobs.length === 0 ? (
-            <div className="history-empty">
-              尚无工作台运行记录
-              <br />
-              启动任务，开始积累证据。
-            </div>
+            <div className="history-empty">暂无运行记录</div>
+          ) : !matches.length ? (
+            <div className="history-empty">没有匹配的记录</div>
           ) : (
-            jobs.map((j) => (
+            matches.map((j) => (
               <button
                 className={
                   "history-item " + (j.job_id === jobId ? "chosen" : "")
@@ -366,41 +455,37 @@ function App() {
         </div>
         <div className="sidebar-bottom">
           <span className="online" />
-          本地可信环境<div>{env.runtime || "LangGraph"} · 单任务执行</div>
+          本地工作区
+          <div>
+            {env.runtime || "LangGraph"} ·{" "}
+            {env.llm_backend === "openai" ? "OpenAI SDK" : "LangChain"}
+          </div>
         </div>
       </aside>
       <main>
         <header>
           <span>
-            工作空间 <ChevronRight size={14} />{" "}
-            {job?.task?.metadata?.project_name ||
-              (!job && threadProject) ||
-              env.repository}{" "}
-            <ChevronRight size={14} />
-            <b>研发任务</b>
+            <Layers size={16} /> 工作空间 <ChevronRight size={14} />{" "}
+            <b>研发工作台</b>
           </span>
           <span className="local-tag">
-            <span className="online" /> LOCAL ONLY
+            <span className="online" /> 仅本机运行
           </span>
         </header>
         <section className="heading">
-          <div>
-            <div className="eyebrow">BUILD. VERIFY. UNDERSTAND.</div>
-            <h1>
-              让每一次修改，都有据可查<span>。</span>
-            </h1>
-            <p>
-              从需求到代码，从测试到业务效果。观察 Agent
-              的每一步，验证最终交付。
-            </p>
-          </div>
-          <div className="runtime-tag">
-            <SquareCode size={20} />
-            <div>
-              <strong>{env.runtime || "LangGraph"} · {env.llm_backend === "openai" ? "OpenAI SDK" : "LangChain"}</strong>
-              <small>可追溯 · 可验证 · 本地运行</small>
-            </div>
-          </div>
+          <h1>
+            {job
+              ? job.task.title
+              : selected === "custom"
+                ? "自定义研发任务"
+                : "研发工作台"}
+          </h1>
+          {job && (
+            <a href="#results" className="jump">
+              <ArrowDown size={15} />
+              查看结果
+            </a>
+          )}
         </section>
         {error && (
           <div role="alert" className="error">
@@ -428,7 +513,7 @@ function App() {
         )}
         <div className="metrics">
           <Metric
-            icon={<GitBranch size={19} />}
+            icon={<FolderGit2 size={20} />}
             label="目标项目"
             value={
               job?.task?.metadata?.project_name ||
@@ -442,7 +527,7 @@ function App() {
             }
           />
           <Metric
-            icon={<Activity size={19} />}
+            icon={<Cpu size={20} />}
             label="执行模型"
             value={job?.model || env.model || "读取中"}
             detail={
@@ -456,11 +541,15 @@ function App() {
           <Metric
             icon={<Clock size={19} />}
             label="运行状态"
-            value={job ? statusLabel[job.status] : active ? "正在执行" : "等待任务"}
+            value={
+              job ? statusLabel[job.status] : active ? "正在执行" : "等待任务"
+            }
             detail={
               result
                 ? `${result.total_steps} 步 · ${(result.duration_ms / 1000).toFixed(1)} 秒`
-                : "每次执行使用独立工作区"
+                : live
+                  ? phaseLabel[phase] || "准备工作区"
+                  : "独立工作区"
             }
           />
           <Metric
@@ -471,17 +560,23 @@ function App() {
                 ? `${coverage.filter((c) => c.status === "verified").length} / ${coverage.length}`
                 : "—"
             }
-            detail={verifiedComparison ? "含已验证快照的业务对比" : "仅计入有确定性证据的条件"}
+            detail={
+              verifiedComparison
+                ? "含业务快照核验"
+                : coverage.length
+                  ? "已验证 / 全部条件"
+                  : "等待验证结果"
+            }
           />
         </div>
-        <div className="workgrid">
+        <div className={job ? "workgrid has-run" : "workgrid"}>
           <section className="panel task-panel">
             <div className="panel-title">
               <span>
                 <FileCode2 size={18} />
-                任务说明
+                任务配置
               </span>
-              <span className="mini-tag">01 / INPUT</span>
+              <span className="mini-tag">{task?.id}</span>
             </div>
             <label className="field-label" htmlFor="task">
               选择研发任务
@@ -490,13 +585,9 @@ function App() {
               id="task"
               value={selected}
               onChange={(e) => {
+                clearJob();
                 setSelected(e.target.value);
                 history.replaceState(null, "", location.pathname);
-                selection.current = null;
-                setJobId(null);
-                setJob(null);
-                setEvents([]);
-                setDiff({});
               }}
             >
               {tasks.map((t) => (
@@ -531,9 +622,9 @@ function App() {
                 </option>
               ))}
             </select>
-            <small>
-              {skills.find((m) => m.name === skillChoice)?.description}
-            </small>
+            {chosenSkill && (
+              <small className="skill-note">{chosenSkill.description}</small>
+            )}
             {selected === "custom" && !job ? (
               <div className="custom">
                 <input
@@ -561,13 +652,20 @@ function App() {
               </div>
             ) : (
               <>
-                <div className="task-id">
-                  {task?.id || "DEV-001"}
-                  <span>研发任务</span>
-                </div>
                 <h2>{task?.title || "正在读取任务"}</h2>
-                <p className="description">{task?.description}</p>
-                <div className="field-label">验收条件</div>
+                {task?.description && (
+                  <details
+                    className="task-description"
+                    key={task.id}
+                    open={task.description.length < 55}
+                  >
+                    <summary>需求说明</summary>
+                    <p className="description">{task.description.trim()}</p>
+                  </details>
+                )}
+                <div className="field-label">
+                  验收条件 · {task?.acceptance_criteria?.length}
+                </div>
                 <ul className="criteria">
                   {task?.acceptance_criteria?.map((c, i) => (
                     <li key={i}>
@@ -580,12 +678,18 @@ function App() {
             )}
             <div className="task-footer">
               <div className="budget">
-                预算上限：{env.max_steps || "—"} 步 /{" "}
-                {env.max_run_seconds || "—"} 秒
+                <SlidersHorizontal size={13} /> 预算上限 {env.max_steps || "—"}{" "}
+                步 · {env.max_run_seconds || "—"} 秒
               </div>
               <button
                 className="primary"
-                disabled={busy || active || selected === "smoke" || !!job?.task?.metadata?.conversation_id}
+                disabled={
+                  !env.configured ||
+                  busy ||
+                  active ||
+                  selected === "smoke" ||
+                  !!job?.task?.metadata?.conversation_id
+                }
                 onClick={() => start()}
               >
                 <Play size={16} />
@@ -593,14 +697,22 @@ function App() {
                 <ArrowUpRight size={16} />
               </button>
               <button
-                className="secondary"
+                className={
+                  env.configured && selected !== "smoke"
+                    ? "secondary"
+                    : "primary smoke"
+                }
                 disabled={busy || active}
                 onClick={() => start(true)}
               >
                 <FlaskConical size={15} />
                 流程自检：计算器修复
               </button>
-              <small>自检不调用模型，不计入业务能力评测。</small>
+              <small>
+                {env.configured
+                  ? "自检不调用模型，不计入业务评测。"
+                  : "配置 API Key 后可启动真实任务。"}
+              </small>
             </div>
           </section>
           <section className="panel execution">
@@ -614,17 +726,34 @@ function App() {
                   </em>
                 )}
               </span>
-              <span className="mini-tag">02 / EXECUTION</span>
+              {visible.length > 0 && (
+                <button
+                  className="filter"
+                  aria-pressed={issuesOnly}
+                  onClick={() => setIssuesOnly(!issuesOnly)}
+                >
+                  <ListFilter size={15} />
+                  {issuesOnly ? "显示全部" : "只看异常"} ·{" "}
+                  {issuesOnly ? visible.length : issues}
+                </button>
+              )}
             </div>
-            <div className="phase-track">
+            <div className="phase-track" aria-label="执行阶段">
               {["理解", "探索", "计划", "修改", "验证", "交付"].map((p, i) => (
-                <React.Fragment key={p}>
-                  <span className={i === stage ? "current-phase" : ""}>
-                    {String(i + 1).padStart(2, "0")}
-                    <b>{p}</b>
-                  </span>
-                  {i < 5 && <ChevronRight size={13} />}
-                </React.Fragment>
+                <span
+                  key={p}
+                  className={
+                    finished(i)
+                      ? "past-phase"
+                      : i === stage
+                        ? "current-phase"
+                        : ""
+                  }
+                  aria-current={i === stage ? "step" : undefined}
+                >
+                  <i>{finished(i) ? <Check size={14} /> : i + 1}</i>
+                  <b>{p}</b>
+                </span>
               ))}
             </div>
             <PlanProgress events={visible} />
@@ -632,6 +761,8 @@ function App() {
               <div className="replay">
                 <button
                   onClick={() => {
+                    setFollow(true);
+                    setIssuesOnly(false);
                     setReplay(true);
                     setPosition(0);
                     setPlaying(true);
@@ -669,28 +800,71 @@ function App() {
                 )}
               </div>
             )}
-            <div className="timeline">
+            <div
+              ref={timeline}
+              className="timeline"
+              onScroll={(e) => {
+                const node = e.currentTarget;
+                if (node.scrollHeight > node.clientHeight)
+                  setFollow(
+                    node.scrollHeight - node.scrollTop - node.clientHeight < 20,
+                  );
+              }}
+            >
               {!visible.length ? (
                 <div className="empty">
-                  <div className="empty-icon">
-                    <Terminal size={30} />
+                  <div className="illustration" aria-hidden="true">
+                    <div className="console">
+                      <Terminal size={24} />
+                      <i />
+                      <i />
+                      <i />
+                    </div>
+                    <span>
+                      <GitBranch size={22} />
+                    </span>
+                    <span>
+                      <Check size={22} />
+                    </span>
                   </div>
-                  <h3>
-                    {job ? "等待执行事件" : "准备好，开始一次可验证的交付"}
-                  </h3>
+                  <h3>{job ? "等待执行事件" : "等待启动任务"}</h3>
                   <p>
-                    选择左侧任务并启动。工具调用、测试反馈和修复过程将在这里逐步呈现。
+                    {job
+                      ? "收到事件后将自动更新"
+                      : "启动研发任务或运行自检，在这里查看执行进度。"}
                   </p>
-                  <div className="empty-flow">
-                    需求 <ChevronRight size={14} /> 代码{" "}
-                    <ChevronRight size={14} /> 测试 <ChevronRight size={14} />{" "}
-                    证据
-                  </div>
                 </div>
+              ) : issuesOnly && !issues ? (
+                <div className="empty">当前没有异常事件</div>
               ) : (
-                visible.map((e, i) => <Event key={i} event={e} index={i} />)
+                visible.map(
+                  (e, i) =>
+                    (!issuesOnly || isIssue(e)) && (
+                      <Event key={i} event={e} index={i} />
+                    ),
+                )
               )}
             </div>
+            {visible.length > 0 && (
+              <div className="log-tools">
+                <span>
+                  <Radio size={14} /> {replay ? "回放" : live ? "实时" : "共"}{" "}
+                  {visible.length} 条事件
+                </span>
+                {!issuesOnly && (
+                  <button
+                    onClick={() => {
+                      const node = timeline.current;
+                      if (follow) node.scrollTop = 0;
+                      else node.scrollTop = node.scrollHeight;
+                      setFollow(!follow);
+                    }}
+                  >
+                    {follow ? "回到开头" : "跳到最新"}
+                  </button>
+                )}
+              </div>
+            )}
             <div className="evidence-note">
               <GitBranch size={14} />
               {job?.run_id || "等待生成 Run ID"}
@@ -706,7 +880,7 @@ function App() {
             </div>
           </section>
         </div>
-        <section className="panel results">
+        <section id="results" className="panel results">
           <div className="result-top">
             <div className="tabs">
               {[
@@ -719,16 +893,22 @@ function App() {
                   key={id}
                   onClick={() => setTab(id)}
                 >
+                  {id === "verification" ? (
+                    <ClipboardCheck size={16} />
+                  ) : id === "diff" ? (
+                    <Code2 size={16} />
+                  ) : (
+                    <ChartNoAxesColumn size={16} />
+                  )}
                   {label}
                 </button>
               ))}
             </div>
-            <span className="mini-tag">03 / EVIDENCE</span>
           </div>
           {tab === "verification" ? (
             <div className="verification">
               <div>
-                <h3>完成状态与需求验收，分别核验</h3>
+                <h3>需求验收</h3>
                 <p>
                   测试通过不自动代表所有自然语言条件已满足。未绑定检查的条件保持“未验证”。
                 </p>
@@ -755,8 +935,21 @@ function App() {
                     </summary>
                     {binding && (
                       <p>
-                        模式 {binding.options.mode} · 原因{" "}
-                        {binding.selection.reason}
+                        {
+                          {
+                            manual: "手动指定",
+                            auto: "自动选择",
+                            off: "已关闭",
+                          }[binding.options.mode]
+                        }
+                        {binding.options.mode === "auto" &&
+                          " · " +
+                            ({
+                              low_score: "匹配度不足",
+                              ambiguous: "多个技能匹配",
+                              matched: "命中触发词",
+                            }[binding.selection.reason] ||
+                              binding.selection.reason)}
                         {record &&
                           " · 注入 " +
                             record.injections +
@@ -778,8 +971,8 @@ function App() {
                 )}
                 <div className="evidence-cards">
                   <div>
-                    <small>Runtime</small>
-                    <strong>{result?.status || "等待执行"}</strong>
+                    <small>运行状态</small>
+                    <strong>{statusLabel[job?.status] || "等待执行"}</strong>
                   </div>
                   <div>
                     <small>综合评测</small>
@@ -850,7 +1043,11 @@ function App() {
                     </div>
                   ))
                 ) : (
-                  <p>{result ? "本次运行没有逐条验收记录。" : "运行完成后，这里展示逐条验收覆盖和结果。"}</p>
+                  <p>
+                    {result
+                      ? "本次运行没有逐条验收记录。"
+                      : "运行完成后，这里展示逐条验收覆盖和结果。"}
+                  </p>
                 )}
                 <details>
                   <summary>查看原始验证证据</summary>
@@ -872,9 +1069,15 @@ function App() {
             <div className="diff">
               <div className="code-heading">
                 <FileCode2 size={15} />
-                {diffInfo.diagnostic ? "工作区诊断差异（未验证）" :
-                  diffInfo.unavailable ? "诊断差异不可用" :
-                  <>final.diff <span>来自当前运行产物</span></>}
+                {diffInfo.diagnostic ? (
+                  "工作区诊断差异（未验证）"
+                ) : diffInfo.unavailable ? (
+                  "诊断差异不可用"
+                ) : (
+                  <>
+                    final.diff <span>来自当前运行产物</span>
+                  </>
+                )}
               </div>
               <pre>
                 {diff
@@ -893,7 +1096,9 @@ function App() {
                         {line || " "}
                       </div>
                     ))
-                  : diffInfo.unavailable ? "无法安全读取工作区或基线。" : "暂无代码差异。"}
+                  : diffInfo.unavailable
+                    ? "无法安全读取工作区或基线。"
+                    : "暂无代码差异。"}
               </pre>
             </div>
           ) : (
@@ -1023,10 +1228,7 @@ function App() {
             </div>
           )}
         </section>
-        <footer>
-          DevPilot / Agent Engineering Lab
-          <span>所有结论都应能回到具体证据。</span>
-        </footer>
+        <footer>DevPilot / Agent Engineering Lab</footer>
       </main>
     </div>
   );
@@ -1058,10 +1260,19 @@ const repairAdvice = {
   resource: "检查超时和输出限制，缩小测试范围定位问题",
   collection: "检查测试路径、收集规则及收集错误",
 };
+function isIssue(e) {
+  return (
+    [
+      "run_failed",
+      "repair_guidance",
+      "decision_redirected",
+      "skill_tool_denied",
+    ].includes(e.event) || e.data?.success === false
+  );
+}
 function Event({ event: e, index }) {
   const d = e.data || {},
-    bad = ["run_failed", "repair_guidance", "decision_redirected"].includes(e.event)
-      || d.success === false;
+    bad = isIssue(e);
   return (
     <article className={"event " + (bad ? "bad" : "")}>
       <div className="event-marker">
@@ -1070,8 +1281,25 @@ function Event({ event: e, index }) {
       <div className="event-body">
         <div className="event-heading">
           <strong>
-            {d.tool || phaseLabel[d.to || d.phase] ||
-              { repair_guidance: "修复建议", decision_redirected: "调整下一步" }[e.event] ||
+            {d.tool ||
+              {
+                skill_selected: "选定技能",
+                skill_rendered: "加载技能指引",
+                skill_abstained: "未选择技能",
+                skill_restored: "恢复技能",
+                skill_tool_denied: "工具受限",
+                agent_decision: "模型决策",
+                verifier_started: "独立验证",
+                verifier_result: "验证结果",
+                run_failed: "执行失败",
+                run_completed: "完成交付",
+                plan_progress: "开发计划",
+              }[e.event] ||
+              phaseLabel[d.to || d.phase] ||
+              {
+                repair_guidance: "修复建议",
+                decision_redirected: "调整下一步",
+              }[e.event] ||
               e.event}
           </strong>
           <small>
@@ -1082,13 +1310,24 @@ function Event({ event: e, index }) {
         </div>
         <p>
           {{
+            skill_selected: d.binding?.selection?.name,
+            skill_rendered: `本次注入 ${d.chars} 字符${d.reduced ? "，已按预算精简" : ""}`,
+            skill_restored: "沿用检查点的技能设置",
+            skill_abstained: "本次任务不使用技能指引",
+            skill_tool_denied: "当前技能权限不允许调用此工具",
+            agent_decision: {
+              action: "准备调用工具",
+              finish: "申请交付",
+              plan_update: "调整开发计划",
+            }[d.decision_type],
             run_started: planTriggers[d.plan_trigger] || "已读取需求与验收条件",
             repair_guidance: d.repeated_after_change
               ? "修改后同一测试仍然失败，请重新检查调用方、依赖或测试夹具"
               : repairAdvice[d.category] || "查看原始报错，补充诊断信息",
-            decision_redirected: d.reason === "file_plan_required"
-              ? "已拦下提前写入或交付，等待模型提交文件计划"
-              : "本轮没有新改动，已跳过重复失败的操作",
+            decision_redirected:
+              d.reason === "file_plan_required"
+                ? "已拦下提前写入或交付，等待模型提交文件计划"
+                : "本轮没有新改动，已跳过重复失败的操作",
             tool_called: "调用受控工具",
             tool_result:
               d.success === false

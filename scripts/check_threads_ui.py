@@ -4,6 +4,7 @@ Run with Python Playwright installed and CHROMIUM pointing at the test binary.
 DevPilot and uvicorn run from the project's own virtual environment.
 """
 
+import json
 import os
 import socket
 import subprocess
@@ -11,6 +12,7 @@ import tempfile
 import time
 from pathlib import Path
 from urllib.request import urlopen
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -72,6 +74,26 @@ def test_browser(tmp):
                 errors = []
                 page.on("pageerror", lambda error: errors.append(str(error)))
                 page.goto(url)
+                page.get_by_label("新任务技能").select_option("bug-fix")
+                page.get_by_role("button", name="流程自检：计算器修复").click()
+                replay = page.get_by_role("button", name="历史回放")
+                expect(replay).to_be_visible(timeout=80000)
+                expect(page.locator("summary").filter(has_text="运行技能")).to_contain_text(
+                    "bug-fix"
+                )
+                timeline = page.locator(".timeline")
+                expect(timeline.locator(".event.bad").first).to_be_visible()
+                page.get_by_role("button", name="只看异常").click()
+                expect(timeline.locator(".event:not(.bad)")).to_have_count(0)
+                expect(timeline.locator(".event.bad").first).to_be_visible()
+                page.get_by_role("button", name="显示全部").click()
+                replay.click()
+                page.locator(".replay").get_by_text("暂停", exact=True).click()
+                page.get_by_label("回放速度").select_option("4")
+                page.locator(".replay").get_by_text("继续", exact=True).click()
+                page.locator(".replay").get_by_text("查看全部", exact=True).click()
+                expect(timeline.locator(".event:not(.bad)").first).to_be_visible()
+                page.goto(url)
                 panel = page.locator(".conversation")
                 panel.get_by_label("会话项目").select_option(label="Inventory")
                 panel.get_by_text("检查项目", exact=True).click()
@@ -95,6 +117,8 @@ def test_browser(tmp):
                 progress.locator("summary").click()
                 expect(progress).to_contain_text("tests/test_sample_abc012.py")
                 expect(progress).to_contain_text("依赖步骤 1")
+                page.set_viewport_size({"width": 390, "height": 844})
+                panel.get_by_label("第 1 条核验记录").fill("复测样例已通过")
                 check.check()
                 panel.get_by_text("接受版本并继续").click()
                 expect(panel.get_by_text("可以继续开发", exact=False)).to_be_visible()
@@ -116,12 +140,16 @@ def test_browser(tmp):
                 ).to_have_text("Inventory")
                 expect(panel.get_by_text("可以继续开发", exact=False)).to_be_visible()
                 panel.locator("summary").first.click()
+                expect(panel.get_by_text("核验记录 · 复测样例已通过")).to_be_visible()
                 with page.expect_download() as download:
                     panel.get_by_text("累计补丁").click()
                 assert "sample_abc012" in download.value.path().read_text()
                 with page.expect_download() as archive:
                     panel.get_by_text("交付包 ZIP").click()
-                assert archive.value.path().read_bytes().startswith(b"PK")
+                with ZipFile(archive.value.path()) as bundle:
+                    manifest = json.loads(bundle.read("manifest.json"))
+                    assert manifest["accepted"]["criterion_notes"] == ["复测样例已通过"]
+                    assert manifest["coverage"][0]["human_checked"]
                 panel.get_by_label("自然语言需求").fill("sample_123abc")
                 panel.get_by_text("发送需求", exact=True).click()
                 expect(panel.get_by_label("标题", exact=True)).to_have_value(

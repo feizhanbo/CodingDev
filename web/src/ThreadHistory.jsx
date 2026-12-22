@@ -138,7 +138,12 @@ export function History({ project, api, c, open, disabled, rename, restart }) {
           <p>{item.draft.description}</p>
           <ul>
             {item.criteria.map((x, j) => (
-              <li key={j}>{x}</li>
+              <li key={j}>
+                {x}
+                {item.criterion_notes?.[j] && (
+                  <p>核验记录 · {item.criterion_notes[j]}</p>
+                )}
+              </li>
             ))}
           </ul>
           <p>{item.note}</p>
@@ -197,6 +202,7 @@ export function Review({
   refresh,
 }) {
   const [checked, set] = useState([]),
+    [notes, setNotes] = useState({}),
     [note, write] = useState("");
   const current = jobs.find((x) => x.job_id === c.job_id);
   const selected = job?.job_id === c.job_id;
@@ -225,6 +231,7 @@ export function Review({
           accept: value,
           revision: c.revision,
           checked,
+          criterion_notes: criteria.map((_, i) => notes[i] || ""),
           note,
         }),
       ),
@@ -267,23 +274,36 @@ export function Review({
                   请先查看下方差异与测试结果，逐项核实业务条件。接受后，下一轮从此版本开始。
                 </p>
                 {criteria.map((x, i) => (
-                  <label key={i}>
+                  <div key={i}>
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={checked.includes(i)}
+                        onChange={(e) =>
+                          set(
+                            e.target.checked
+                              ? [...checked, i]
+                              : checked.filter((n) => n !== i),
+                          )
+                        }
+                      />{" "}
+                      {x} ·{" "}
+                      {job.result.acceptance_coverage?.[i]?.status ===
+                      "verified"
+                        ? "有自动检查"
+                        : "需人工核实"}
+                    </label>
                     <input
-                      type="checkbox"
-                      checked={checked.includes(i)}
+                      type="text"
+                      maxLength={500}
+                      aria-label={`第 ${i + 1} 条核验记录`}
+                      placeholder="可选，记录复现步骤、实际结果或证据编号"
+                      value={notes[i] || ""}
                       onChange={(e) =>
-                        set(
-                          e.target.checked
-                            ? [...checked, i]
-                            : checked.filter((n) => n !== i),
-                        )
+                        setNotes({ ...notes, [i]: e.target.value })
                       }
-                    />{" "}
-                    {x} ·{" "}
-                    {job.result.acceptance_coverage?.[i]?.status === "verified"
-                      ? "有自动检查"
-                      : "需人工核实"}
-                  </label>
+                    />
+                  </div>
                 ))}
               </>
             )}

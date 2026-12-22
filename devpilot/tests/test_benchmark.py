@@ -132,3 +132,21 @@ def test_independent_suite_ignores_candidate_conftest_and_parent_config(tmp_path
     assert report.report_file and Path(report.report_file).is_file()
     assert not (candidate / "tests").exists()
     json.loads(report.model_dump_json())
+
+
+def test_crlf_checkout_uses_verified_patch_bytes(tmp_path, monkeypatch):
+    import shutil
+    import subprocess
+
+    from devpilot.evals import benchmark
+
+    root = tmp_path / "资源"
+    shutil.copytree(resource_root(), root)
+    monkeypatch.setattr(benchmark, "resource_root", lambda: root)
+    for path in (root / "benchmark/DEV-007").glob("*.patch"):
+        path.write_bytes(path.read_text(encoding="utf-8").replace("\n", "\r\n").encode())
+    repo = tmp_path / "工作区"
+    prepare_task(packaged_baseline(), repo, "DEV-007")
+    apply_dataset_patch(repo, "DEV-007", "reference")
+    with pytest.raises(subprocess.CalledProcessError):
+        apply_dataset_patch(repo, "DEV-007", "reference")

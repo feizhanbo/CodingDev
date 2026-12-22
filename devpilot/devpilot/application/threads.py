@@ -132,7 +132,7 @@ class Threads:
             memory=accepted_memory(c),
         )
 
-    def review(self, c, job, accept, checked, note):
+    def review(self, c, job, accept, checked, note, criterion_notes=None):
         if c.get("legacy") or job["job_id"] != c.get("job_id"):
             raise ValueError("任务与会话不匹配")
         meta = job["task"]["metadata"]
@@ -159,8 +159,13 @@ class Threads:
             revision=meta["revision"],
             draft=c["result"]["draft"],
         )
+        if criterion_notes and len(criterion_notes) != len(item["criteria"]):
+            raise ValueError("逐项备注与验收条件不匹配")
+        item["criterion_notes"] = [
+            redact(text, (self.settings.api_key,)) for text in (criterion_notes or [])
+        ]
         if accept:
-            if set(checked) != set(range(len(item["criteria"]))):
+            if sorted(checked) != list(range(len(item["criteria"]))):
                 raise ValueError("请逐项核实验收条件")
             item["snapshot"] = self.versions.candidate(job)
             item["result_sha256"] = job["result_sha256"]

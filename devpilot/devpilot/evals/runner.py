@@ -19,6 +19,7 @@ from devpilot.application.runtime import artifact_store
 from devpilot.domain.result import AgentRunResult
 from devpilot.domain.state import DevPilotState
 from devpilot.domain.task import DevelopmentTask
+from devpilot.evals.acceptance import benchmark_coverage, complete_cases
 from devpilot.evals.metrics import collect_metrics
 from devpilot.execution import current_policy, execution_scope
 from devpilot.processes import capture_process, run_sync
@@ -197,6 +198,14 @@ class EvalRunner:
             )
             metrics = self._collect_metrics(run_result, state)
             total = visible.get("passed", 0) + visible.get("failed", 0)
+            coverage = run_result.acceptance_coverage
+            if (
+                builtin and not fake and task.id == issue_id
+                and self.hidden_tests_dir.resolve() == (resource_root() / "hidden_tests").resolve()
+            ):
+                coverage = benchmark_coverage(task, digest, hidden, coverage)
+                if status == "PASS" and not complete_cases(coverage):
+                    status, reason = "ERROR", "Missing independent benchmark evidence"
             evaluation = EvalResult(
                 skill=run_result.skill,
                 issue_id=issue_id,
@@ -221,7 +230,7 @@ class EvalRunner:
                 token_usage=outcome.statistics.get("tokens"),
                 known_tokens=outcome.statistics.get("known_tokens", 0),
                 llm_requests=run_result.budget.get("llm_requests", 0),
-                acceptance_coverage=run_result.acceptance_coverage,
+                acceptance_coverage=coverage,
                 verification={
                     "visible": visible, "hidden": hidden, "added": evidence.get("added"),
                     "candidate_sha256": digest, "diff_sha256": verified.get("diff_sha256"),

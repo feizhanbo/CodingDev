@@ -1,0 +1,3 @@
+# Fixed inputs used by the offline model and the benchmark generator.
+devpilot/devpilot/fixtures/smoke/*.py text eol=lf
+devpilot/devpilot/evals/benchmark/**/*.patch text eol=lf

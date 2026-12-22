@@ -123,7 +123,13 @@ async def test_two_deliveries_across_restart(setup, monkeypatch, tmp_path):
         report.write_bytes(original + b" ")
         assert client.post(url + "/review", json={**body, "checked": [0]}).status_code == 409
         report.write_bytes(original)
-        response = client.post(url + "/review", json={**body, "checked": [0]})
+        assert client.post(
+            url + "/review", json={**body, "checked": [0], "criterion_notes": ["x", "y"]}
+        ).status_code == 409
+        response = client.post(
+            url + "/review",
+            json={**body, "checked": [0], "criterion_notes": ["核验 local-offline"]},
+        )
         assert response.status_code == 200, response.text
         c = response.json()
         if not i:
@@ -137,6 +143,9 @@ async def test_two_deliveries_across_restart(setup, monkeypatch, tmp_path):
     with ZipFile(BytesIO(client.get(url + "/export/1?bundle=true").content)) as bundle:
         manifest = json.loads(bundle.read("manifest.json"))
         assert manifest["accepted"]["snapshot"] == c["head"]
+        assert manifest["coverage"][0]["human_checked"]
+        assert manifest["coverage"][0]["criterion"] == manifest["accepted"]["criteria"][0]
+        assert manifest["accepted"]["criterion_notes"] == ["核验 [REDACTED]"]
         assert "tests/test_neg.py" in manifest["files"]
         assert all(row["passed"] for row in manifest["checks"])
         assert bundle.read("incremental.patch") == client.get(url + "/export/1").content
@@ -258,3 +267,31 @@ def test_cross_project_and_conflicting_confirmation(setup, monkeypatch, tmp_path
         == 409
     )
     assert client.get(url).json()["job_id"] == j["job_id"]
+
+
+def test_byte_exact_export_with_autocrlf(setup, monkeypatch):
+    from pathlib import Path
+
+    from devpilot.workspace import versions
+
+    env = versions.process_environment()
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="core.autocrlf", GIT_CONFIG_VALUE_0="true")
+    monkeypatch.setattr(versions, "process_environment", lambda: env)
+    store = Versions(setup)
+    repo = Path(setup.base_repo)
+    Path(setup.runs_root).mkdir(exist_ok=True)
+    mixed = repo / "混合.txt"
+    mixed.write_bytes(b"one\r\ntwo\n")
+    base = store.freeze(repo)
+    mixed.write_bytes(b"one\ntwo\r\n")
+    (repo / "empty.txt").touch()
+    (repo / "binary.bin").write_bytes(b"\x00\xff")
+    second = store.freeze(repo)
+    mixed.unlink()
+    final = store.freeze(repo)
+    assert b"GIT binary patch" in store.export(base, second)
+    assert b"deleted file" in store.export(second, final)
+    assert b"empty.txt" in store.export(base, final)
+    (store.open(final) / "empty.txt").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="版本已变化"):
+        store.export(base, final)

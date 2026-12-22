@@ -121,6 +121,15 @@ class Versions:
             or not verification.get("candidate_sha256")
         ):
             raise ValueError("运行与验证证据不一致")
+        rows = verification.get("coverage", [])
+        criteria = job["task"]["acceptance_criteria"]
+        if len(rows) != len(criteria) or any(
+            row.get("index") != index
+            or row.get("criterion") != criteria[index]
+            or row.get("status") not in {"verified", "uncovered"}
+            for index, row in enumerate(rows)
+        ):
+            raise ValueError("验收条件与验证报告不匹配")
         evidence = Path(verification["evidence_ref"]).resolve()
         if evidence.parent != root or not re.fullmatch("verification-[0-9a-f]{32}", evidence.name):
             raise ValueError("无效候选目录")
@@ -134,7 +143,7 @@ class Versions:
 
         def git(cwd, *args, data=None):
             return subprocess.run(
-                ["git", *args],
+                ["git", "-c", "core.autocrlf=false", "-c", "core.safecrlf=false", *args],
                 cwd=cwd,
                 env=process_environment(),
                 timeout=45,
@@ -205,7 +214,14 @@ class Versions:
                 for v in verification["checks"]
             ],
             "coverage": [
-                {"index": row["index"], "status": row["status"]} for row in verification["coverage"]
+                {
+                    "index": row["index"],
+                    "criterion": row["criterion"],
+                    "status": row["status"],
+                    "checks": row.get("checks", []),
+                    "human_checked": row["index"] in item.get("checked", []),
+                }
+                for row in verification["coverage"]
             ],
         }
         data = BytesIO()

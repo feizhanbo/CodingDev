@@ -37,6 +37,8 @@ class EvalResult(BaseModel):
     """Result of evaluating a single issue."""
 
     schema_version: int = 2
+    skill: dict | None = None
+    acceptance_coverage: list[dict] = Field(default_factory=list)
     evaluation_mode: Literal["smoke", "capability"] = "capability"
     evaluation_status: Literal["PASS", "FAIL", "NOT_EVALUATED", "ERROR"] = "NOT_EVALUATED"
     evaluation_reason: str | None = None
@@ -130,7 +132,11 @@ class EvalRunner:
             run_result = outcome.result
             sandbox = artifact_store(outcome, self.settings, self.config)
             evidence = outcome.evidence
-            visible = evidence.get("visible", {})
+            visible = dict(evidence.get("visible", {}))
+            verified = run_result.verification or {}
+            digest = verified.get("candidate_sha256") if run_result.status == "completed" else None
+            if digest:
+                visible["candidate_sha256"] = digest
             evaluation_budget = dict(outcome.budget)
             hidden_started = time.monotonic()
             if fake:
@@ -158,7 +164,8 @@ class EvalRunner:
                         ),
                     ):
                         hidden = await run_sync(
-                            self._run_hidden_tests, issue_id, run_result.run_id, sandbox
+                            self._run_hidden_tests, issue_id, run_result.run_id, sandbox,
+                            evidence.get("candidate"), digest,
                         )
             hidden_seconds = 0 if fake else time.monotonic() - hidden_started
             evaluation_budget["evaluation_seconds"] = (
@@ -191,6 +198,7 @@ class EvalRunner:
             metrics = self._collect_metrics(run_result, state)
             total = visible.get("passed", 0) + visible.get("failed", 0)
             evaluation = EvalResult(
+                skill=run_result.skill,
                 issue_id=issue_id,
                 run_id=run_result.run_id,
                 evaluation_mode=mode,
@@ -213,7 +221,11 @@ class EvalRunner:
                 token_usage=outcome.statistics.get("tokens"),
                 known_tokens=outcome.statistics.get("known_tokens", 0),
                 llm_requests=run_result.budget.get("llm_requests", 0),
-                verification={"visible": visible, "hidden": hidden, "added": evidence.get("added")},
+                acceptance_coverage=run_result.acceptance_coverage,
+                verification={
+                    "visible": visible, "hidden": hidden, "added": evidence.get("added"),
+                    "candidate_sha256": digest, "diff_sha256": verified.get("diff_sha256"),
+                },
                 artifact_errors=run_result.artifact_errors,
                 recovery_file=run_result.recovery_file,
                 budget=evaluation_budget,
@@ -225,6 +237,7 @@ class EvalRunner:
                 issue_id=issue_id,
                 run_id=run_result.run_id if "run_result" in locals() else fallback_id,
                 evaluation_mode=mode,
+                skill=run_result.skill if "run_result" in locals() else None,
                 evaluation_status="ERROR",
                 evaluation_reason=redact(str(exc), (self.settings.api_key,)),
                 error=redact(str(exc), (self.settings.api_key,)),
@@ -319,6 +332,8 @@ class EvalRunner:
         issue_id: str,
         run_id: str,
         sandbox: SandboxWorkspace,
+        candidate: str | None = None,
+        digest: str | None = None,
     ) -> dict:
         """Hidden test contents remain outside the Agent workspace and its observations."""
         from devpilot.evals.benchmark import (
@@ -347,8 +362,13 @@ class EvalRunner:
         sandbox.check_artifacts(
             run_id, tree_bytes(self.hidden_tests_dir / issue_id) + self.config.max_test_output_bytes
         )
+        from devpilot.verification.evidence import candidate_digest
+
+        source = Path(candidate) if digest and candidate else Path(sandbox.get_repo_path(run_id))
+        if digest and candidate_digest(source) != digest:
+            raise ValueError("Candidate changed before hidden tests")
         suite = run_independent_suite(
-            Path(sandbox.get_repo_path(run_id)),
+            source,
             self.hidden_tests_dir / issue_id,
             Path(sandbox.get_runs_dir(run_id)) / "hidden",
             self.settings.test_python,
@@ -360,9 +380,12 @@ class EvalRunner:
             trusted_fixtures=self.hidden_tests_dir.resolve()
             == (resource_root() / "hidden_tests").resolve(),
         )
+        if digest and candidate_digest(source) != digest:
+            raise ValueError("Candidate changed during hidden tests")
         total = suite.passed + suite.failed
         return {
             **suite.model_dump(),
+            "candidate_sha256": digest,
             "passed_count": suite.passed,
             "passed": suite.status == "PASS" and not suite.skipped,
             "pass_rate": suite.passed / total if total else None,

@@ -21,16 +21,22 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from devpilot.application.bootstrap import load_issue
+from devpilot.application.bootstrap import load_issue, register_all_tools
 from devpilot.application.projects import Projects
 from devpilot.application.scheduling import available, waiting
+from devpilot.domain.task import DevelopmentTask
 from devpilot.evals.benchmark import resource_root
 from devpilot.persistence.threads import ThreadStore
 from devpilot.runtime.manifest import read_manifest
 from devpilot.runtime.shared.recovery import Checkpoint
 from devpilot.security import redact
 from devpilot.settings import Settings
+from devpilot.skills.loader import SkillLoader
+from devpilot.skills.manager import SkillManager
+from devpilot.skills.models import SkillOptions
+from devpilot.skills.registry import SkillRegistry
 from devpilot.storage import LockBusy, RunLock, atomic_write
+from devpilot.tools.registry import ToolRegistry
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -49,6 +55,7 @@ def save(path, value):
 
 
 class StartRequest(BaseModel):
+    skill: SkillOptions | None = None
     issue_id: str | None = None
     smoke: bool = False
     title: str = Field(default="", max_length=200)
@@ -221,6 +228,28 @@ def create_app(settings=None):
             "llm_backend": settings.llm_backend,
         }
 
+    def skill_tools():
+        registry = ToolRegistry()
+        register_all_tools(registry, settings)
+        return registry.names
+
+    @app.get("/api/skills")
+    def skills():
+        if not settings.skills_enabled:
+            return []
+        names = skill_tools()
+        allowed = names if settings.skill_operator_tools is None else settings.skill_operator_tools
+        catalog = SkillRegistry(SkillLoader().discover(), names)
+        return [
+            dict(
+                name=m.name,
+                description=m.description,
+                version=m.version,
+                available=set(m.required_tools) <= set(allowed),
+            )
+            for m in catalog.entries.values()
+        ]
+
     @app.get("/api/tasks")
     def tasks():
         return [
@@ -250,7 +279,7 @@ def create_app(settings=None):
         worker_env = {k: v for k, v in os.environ.items() if not k.startswith("DEVPILOT_")}
         worker_env.update(
             {
-                "DEVPILOT_" + k.upper(): str(v)
+                "DEVPILOT_" + k.upper(): json.dumps(v) if isinstance(v, tuple) else str(v)
                 for k, v in selected.model_dump().items()
                 if v is not None
             }
@@ -348,7 +377,9 @@ def create_app(settings=None):
         }
 
     @app.post("/api/jobs/{job_id}/resume", status_code=202)
-    def resume(job_id: str):
+    def resume(job_id: str, request: Request, body: dict | None = None):
+        if body or request.query_params:
+            raise HTTPException(400, "恢复不可覆盖原运行配置")
         try:
             with RunLock(jobs / ".admission.lock"):
                 job = get_job(job_id)
@@ -445,12 +476,30 @@ def create_app(settings=None):
                 }
                 if metadata:
                     task.update(metadata=metadata, constraints=constraints)
+                try:
+                    options = body.skill or (
+                        SkillOptions()
+                        if body.smoke
+                        else SkillOptions(mode=settings.skill_mode, name=settings.skill_name)
+                    )
+                    manager = SkillManager.from_settings(
+                        settings.model_copy(
+                            update={"skill_mode": options.mode, "skill_name": options.name}
+                        )
+                    )
+                    binding = manager.prepare(
+                        DevelopmentTask.model_validate(task), skill_tools()
+                    ).binding
+                except (ValueError, OSError) as exc:
+                    raise HTTPException(400, "技能配置或权限不可用") from exc
                 revision = subprocess.run(
                     ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True
                 ).stdout.strip()
                 job = {
                     "job_id": jid,
                     "status": "queued",
+                    "skill_binding": binding.model_dump(mode="json"),
+                    "binding_sha256": binding.binding_sha256,
                     "mode": "smoke" if body.smoke else "real",
                     "task": task,
                     "model": settings.model if not body.smoke else "FakeLLM",

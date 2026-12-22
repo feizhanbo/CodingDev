@@ -196,7 +196,10 @@ def initialize_components(
     context_builder.trace_writer = trace_writer
     metrics = MetricsCollector()
 
+    from devpilot.skills.manager import SkillManager
+
     runner = LangGraphAgentRunner(
+        skill_manager=SkillManager.from_settings(settings),
         agent=agent,
         registry=registry,
         sandbox=sandbox,

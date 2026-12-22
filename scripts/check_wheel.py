@@ -39,6 +39,9 @@ from devpilot.evals.runner import EvalRunner
 from typer.testing import CliRunner
 from devpilot.cli import app
 assert Path(devpilot.__file__).is_relative_to(Path.cwd() / 'venv')
+for args in (["list"], ["validate"], ["show", "bug-fix", "--body"]):
+    check = CliRunner().invoke(app, ["skills", *args])
+    assert check.exit_code == 0 and "bug-fix" in check.output, check.output
 r = EvalRunner('.')
 assert len(list(r.issues_dir.glob('DEV-*.yaml'))) == 8
 assert (r.hidden_tests_dir / 'DEV-002' / 'test_hidden_dev002.py').is_file()

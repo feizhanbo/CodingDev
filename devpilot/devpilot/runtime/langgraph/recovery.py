@@ -21,7 +21,7 @@ def checkpoint_from_graph(values, *, run_id, runtime, identity):
     return Checkpoint(
         runtime_kind="langgraph", run_id=run_id,
         stage="terminal" if values.get("result") else "ready",
-        state=values["domain"],
+        state=values["domain"], skill=accounting.get("skill"),
         request_count=accounting["request_count"],
         attempts_in_turn=accounting["attempts_in_turn"],
         started_at=metadata["started_at"], deadline_at=metadata["deadline_at"],

@@ -154,11 +154,13 @@ def test_comparison_evidence_is_bound_and_original_unchanged(tmp_path):
     assert not (workspace / "shopflow.db").exists()
 
 
-def test_api_worker_smoke_end_to_end(tmp_path):
+@pytest.mark.parametrize("skill", [None, {"mode": "manual", "name": "bug-fix"}])
+def test_api_worker_smoke_end_to_end(tmp_path, skill):
     import time
 
     client, _ = client_for(tmp_path)
-    response = client.post("/api/jobs", json={"smoke": True})
+    assert "bug-fix" in {s["name"] for s in client.get("/api/skills").json()}
+    response = client.post("/api/jobs", json={"smoke": True, "skill": skill})
     assert response.status_code == 202
     jid = response.json()["job_id"]
     deadline = time.monotonic() + 90
@@ -168,6 +170,10 @@ def test_api_worker_smoke_end_to_end(tmp_path):
             break
         time.sleep(0.2)
     assert job["status"] == "completed", job.get("error")
+    record = job["result"]["skill"]
+    assert record["binding_sha256"] == job["binding_sha256"]
+    assert record["binding"]["selection"]["name"] == (skill and skill["name"])
+    assert bool(record["injections"]) == bool(skill)
     assert job["mode"] == "smoke"
     assert job["task"]["id"] == "SMOKE"
     assert job["result"]["status"] == "completed"

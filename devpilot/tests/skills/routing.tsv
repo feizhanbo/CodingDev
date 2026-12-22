@@ -1,0 +1,40 @@
+train	bug-fix	修复分页异常
+train	bug-fix	注册流程错误
+train	bug-fix	Fix stale updates
+train	bug-fix	Incorrect validation
+train	bug-fix	Regression in invoice rendering
+train	bug-fix	修复舍入偏差
+train	bug-fix	消费队列出现回归
+train	feature-development	新增报表导出
+train	feature-development	Add invoice API
+train	feature-development	Support filtering
+train	feature-development	增加审计记录
+train	feature-development	实现历史回放
+train	feature-development	Implement a settings panel
+train	feature-development	添加项目标签
+train	performance-optimization	优化列表查询
+train	performance-optimization	降低接口延迟
+train	performance-optimization	Optimize detail lookup
+train	performance-optimization	Reduce latency
+train	performance-optimization	Eliminate N+1 queries
+train	performance-optimization	提高吞吐量
+train	performance-optimization	性能优化
+train	none	阅读设计文档
+train	none	Update README
+train	none	Fix and add tests
+train	none	修复并优化
+train	none	Summarize changes
+train	none	请帮我看下
+train	none	Review address prefix
+holdout	bug-fix	修复导入时崩溃
+holdout	bug-fix	FIX duplicate retries
+holdout	bug-fix	Retry fails on timeout
+holdout	feature-development	新增邮件通知
+holdout	feature-development	Support optional sorting
+holdout	feature-development	Create avatar endpoint
+holdout	performance-optimization	优化磁盘写入
+holdout	performance-optimization	Optimize SQL fanout
+holdout	performance-optimization	Speed up cache warmup
+holdout	none	支持还是修复
+holdout	none	Review configuration
+holdout	none	检查日志

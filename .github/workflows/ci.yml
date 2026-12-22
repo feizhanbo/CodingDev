@@ -31,6 +31,9 @@ jobs:
       - name: Install ShopFlow
         working-directory: shopflow-order-service
         run: uv sync --frozen
+      - name: Validate bundled skills
+        working-directory: devpilot
+        run: uv run --frozen devpilot skills validate
       - name: Lint DevPilot
         working-directory: devpilot
         run: uv run --frozen ruff check .

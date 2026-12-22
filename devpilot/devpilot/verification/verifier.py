@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import shutil
 import sys
@@ -38,6 +39,7 @@ class VerificationResult(BaseModel):
     coverage: list[dict] = []
     evidence_ref: str | None = None
     candidate_sha256: str | None = None
+    diff_sha256: str | None = None
 
 
 class TaskVerifier:
@@ -220,6 +222,7 @@ class TaskVerifier:
             coverage=coverage_for(task, checks),
             evidence_ref=str(candidate.parent),
             candidate_sha256=digest,
+            diff_sha256=hashlib.sha256(diff.encode("utf-8")).hexdigest(),
         )
 
     async def _check_visible_tests(

@@ -43,6 +43,53 @@ from devpilot.application.bootstrap import (  # noqa: E402, F401
     smoke_repository,
 )
 
+skills_app = typer.Typer(help="Inspect bundled skills")
+app.add_typer(skills_app, name="skills")
+
+
+def _catalog():
+    from devpilot.skills.loader import SkillLoader
+    from devpilot.skills.registry import SkillRegistry
+    from devpilot.tools.registry import ToolRegistry
+
+    tools = ToolRegistry()
+    register_all_tools(tools)
+    loader = SkillLoader()
+    try:
+        return loader, SkillRegistry(loader.discover(), tools.names)
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@skills_app.command("list")
+def list_skills():
+    _, registry = _catalog()
+    for meta in registry.entries.values():
+        typer.echo(f"{meta.name} {meta.version}  {meta.description}")
+
+
+@skills_app.command("show")
+def show_skill(name: str, body: bool = typer.Option(False, "--body")):
+    loader, registry = _catalog()
+    try:
+        meta = registry.get(name)
+        typer.echo(meta.model_dump_json(indent=2))
+        if body:
+            for key, value in loader.load(meta).sections:
+                typer.echo(f"## {key}\n{value}")
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@skills_app.command("validate")
+def validate_skills():
+    loader, registry = _catalog()
+    for meta in registry.entries.values():
+        try:
+            typer.echo(f"{meta.name} {loader.load(meta).digest}")
+        except (ValueError, OSError) as exc:
+            raise typer.BadParameter(f"{meta.name}: {exc}") from exc
+
 
 def _format_tool_result(tool: str, success: bool, data: dict | None) -> str:
     """Format a tool result into a concise one-line summary."""
@@ -152,6 +199,26 @@ def _display_summary(result: AgentRunResult, task: DevelopmentTask) -> None:
     console.print(table)
 
 
+def _task_settings(env_file, test_python, fake, skill_mode, skill, llm_backend):
+    overrides = {"test_python": test_python} if test_python else {}
+    if llm_backend is not None:
+        overrides["llm_backend"] = llm_backend.value
+    if skill_mode is not None or skill is not None:
+        overrides.update(
+            skill_name=skill, skill_mode=skill_mode if skill_mode is not None else "manual"
+        )
+    elif fake:
+        overrides.update(skill_name=None, skill_mode="off")
+    from devpilot.skills.models import SkillOptions
+
+    settings = Settings(_env_file=env_file, **overrides)
+    try:
+        SkillOptions(mode=settings.skill_mode, name=settings.skill_name)
+    except ValueError as exc:
+        raise typer.BadParameter("Choose off, auto, or manual with --skill NAME") from exc
+    return settings
+
+
 @app.command()
 def run(
     issue_file: str = typer.Argument(..., help="Path to issue YAML file"),
@@ -161,6 +228,8 @@ def run(
     env_file: str = typer.Option(".env", help="Configuration dotenv file"),
     llm_backend: Annotated[LLMBackend | None, typer.Option(help="Model adapter backend")] = None,
     verbose: bool = typer.Option(False, "--verbose", "-v", help="Verbose output"),
+    skill: str | None = typer.Option(None, "--skill"),
+    skill_mode: str | None = typer.Option(None, "--skill-mode"),
 ) -> None:
     """Run DevPilot on a development issue."""
     # 1. Load issue from YAML
@@ -168,10 +237,7 @@ def run(
     console.print(f"[bold]Loaded issue:[/] {task.id} - {task.title}")
 
     # 2. Initialize components
-    overrides = {"test_python": test_python} if test_python else {}
-    if llm_backend is not None:
-        overrides["llm_backend"] = llm_backend.value
-    settings = Settings(_env_file=env_file, **overrides)
+    settings = _task_settings(env_file, test_python, fake, skill_mode, skill, llm_backend)
     config = settings.runtime_config()
     callback = _make_rich_callback(task.id, verbose=verbose)
     runtime = create_runtime(
@@ -276,6 +342,10 @@ def inspect(
         result_table.add_column("Field", style="bold cyan")
         result_table.add_column("Value")
         status = result_data.get("status", "")
+        if result_data.get("skill"):
+            console.print_json(data=result_data["skill"])
+        else:
+            console.print("Skill: historical record (unknown)")
         status_style = "green" if status == "completed" else "red"
         result_table.add_row("Status", f"[{status_style}]{status}[/]")
         result_table.add_row("Task ID", result_data.get("task_id", ""))
@@ -405,14 +475,13 @@ def eval(
     issues_dir: str | None = typer.Option(None, help="Override packaged issue directory"),
     llm_backend: Annotated[LLMBackend | None, typer.Option(help="Model adapter backend")] = None,
     hidden_tests_dir: str | None = typer.Option(None, help="Override hidden test directory"),
+    skill: str | None = typer.Option(None, "--skill"),
+    skill_mode: str | None = typer.Option(None, "--skill-mode"),
 ) -> None:
     """Run evaluation on issues."""
     from devpilot.evals.runner import EvalRunner
 
-    overrides = {"test_python": test_python} if test_python else {}
-    if llm_backend is not None:
-        overrides["llm_backend"] = llm_backend.value
-    settings = Settings(_env_file=env_file, **overrides)
+    settings = _task_settings(env_file, test_python, fake, skill_mode, skill, llm_backend)
     ws_config = settings.workspace_config()
     from devpilot.evals.benchmark import packaged_baseline
 

@@ -64,6 +64,12 @@ async def test_capability_verdict_requires_trusted_evidence(
     assert not (Path(settings.workspace_root) / result.run_id / "repo/hidden_tests").exists()
     saved = Path(settings.runs_root) / result.run_id / "eval_result.json"
     assert saved.is_file()
+    if success:
+        proof = result.verification
+        assert proof["candidate_sha256"]
+        assert proof["visible"]["candidate_sha256"] == proof["hidden"]["candidate_sha256"]
+        assert proof["diff_sha256"]
+        assert result.skill["binding"]["options"]["mode"] == "off"
 
 
 async def test_bad_issue_preserves_error_artifact(tmp_path):

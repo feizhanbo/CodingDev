@@ -349,6 +349,8 @@ V7    Logs / Metrics / Incident / SRE Agent
 
 ## 文档
 
+- [Skills 独立管理层与开发计划](docs/skills/README.md) · [Skills 使用及验收记录](docs/skills/usage.md)
+
 - 📐 [DevPilot V1 详细开发设计文档](file:///d:/devpilot/DevPilot_V1_详细开发设计文档.md) — 完整架构、Domain Model、Runtime、Tool、Sandbox、Verifier、Eval 与 Milestone 拆解
 - 📊 [当前开发实施详细进度文档](file:///d:/devpilot/CURRENT_DEV_PROGRESS.md) — 逐模块实现深度、已完成能力、DEV-001 卡点根因与后续阶段建议
 - 📖 [DevPilot English README](file:///d:/devpilot/devpilot/README.md) — 英文版快速上手

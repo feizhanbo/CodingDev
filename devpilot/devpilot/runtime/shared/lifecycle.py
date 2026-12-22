@@ -46,6 +46,8 @@ from devpilot.runtime.shared.session import RunSession
 from devpilot.runtime.shared.state_manager import StateManager
 from devpilot.runtime.shared.steps import BudgetExceeded, ExecutionSteps
 from devpilot.security import permitted_files, redact
+from devpilot.skills.manager import SkillManager
+from devpilot.skills.models import SkillRecord
 from devpilot.storage import ArtifactQuotaExceeded, RunLock, atomic_write, tree_bytes
 from devpilot.tools.context import ToolResult
 from devpilot.tools.registry import ToolRegistry
@@ -76,9 +78,12 @@ class RuntimeLifecycle(ExecutionSteps):
         trace_writer: TraceWriter | None = None,
         metrics: MetricsCollector | None = None,
         file_cache: ReadFileCache | None = None,
+        skill_manager: SkillManager | None = None,
     ) -> None:
         if verifier is None:
             raise ValueError("A verifier is required for every run")
+        self.skill_manager = skill_manager or SkillManager()
+        self.skill_record = None
         self.agent = agent
         self.registry = registry
         self.sandbox = sandbox
@@ -213,6 +218,30 @@ class RuntimeLifecycle(ExecutionSteps):
     async def resume(self, run_id: str) -> AgentRunResult:
         raise NotImplementedError
 
+    def _skill_event(self, state, event, data):
+        self._trace(state.run_id, state.total_steps, state.phase, event, data=data)
+        self._emit(event, {**data, "run_id": state.run_id, "step": state.total_steps,
+                           "phase": state.phase})
+
+    def _bind_skill(self, state, recovery):
+        session = self.skill_manager.prepare(
+            state.task, self.registry.names, restore=recovery.skill if recovery else None
+        )
+        self.skill_session = session
+        binding = session.binding
+        self.skill_record = (recovery.skill if recovery else None) or SkillRecord(
+            binding=binding, binding_sha256=binding.binding_sha256
+        )
+        tools = self.registry
+        if set(binding.effective_tools) != set(tools.names):
+            tools = tools.scoped(binding.effective_tools)
+        self.agent.registry = self.context_builder.registry = tools
+        self.session.services["registry"] = tools
+        if binding.options.mode != "off":
+            event = "skill_selected" if session.document else "skill_abstained"
+            self._skill_event(state, "skill_restored" if recovery else event,
+                              self.skill_record.model_dump(mode="json"))
+
     async def _run_exclusive(self, task, run_id, recovery=None):
         if getattr(self, "_executing", False):
             raise RuntimeError(
@@ -264,6 +293,9 @@ class RuntimeLifecycle(ExecutionSteps):
         self.identity = ""
         # 1. Initialize state
         state = recovery.state if recovery else self.state_manager.create(task, run_id)
+        self.skill_record = None
+        if recovery:
+            self._bind_skill(state, recovery)
         self.metrics.start_time = start_time
         self._emit(
             "run_started",
@@ -279,6 +311,8 @@ class RuntimeLifecycle(ExecutionSteps):
         try:
             self._trace(run_id, 0, state.phase, "run_started")
             self._remaining()
+            if not recovery:
+                self._bind_skill(state, None)
             # 2. Create workspace and freeze trusted evidence before any action.
             if recovery:
                 workspace_path = self.sandbox.get_repo_path(run_id)
@@ -470,6 +504,7 @@ class RuntimeLifecycle(ExecutionSteps):
         """Build AgentRunResult from final state."""
         duration_ms = int((time.time() - start_time) * 1000)
         return AgentRunResult(
+            skill=self.skill_record.model_dump(mode="json") if self.skill_record else None,
             run_id=state.run_id,
             task_id=state.task.id,
             status="completed" if state.phase == "completed" else "failed",
@@ -579,6 +614,7 @@ class RuntimeLifecycle(ExecutionSteps):
         directory = Path(self.sandbox.get_runs_dir(state.run_id))
         workspace = Path(self.sandbox.get_repo_path(state.run_id))
         checkpoint = Checkpoint(
+            skill=self.skill_record,
             runtime_kind=self.runtime_kind,
             run_id=state.run_id,
             stage=stage,

@@ -13,6 +13,7 @@ class GraphState(TypedDict, total=False):
     verification_passed: bool
     failure: dict[str, str]
     result: dict[str, Any]
+    skill_usage: dict[str, Any] | None
     messages: list[dict[str, Any]]
     feedback: dict[str, Any] | None
     tool_result: dict[str, Any]

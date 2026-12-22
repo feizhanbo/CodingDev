@@ -135,12 +135,16 @@ class ExecutionSteps:
         tool_start = time.time()
 
         tool_name = decision.action.tool
-        if tool_name == "test.run":
+        tools = self.session.services["registry"]
+        if not tools.permits(tool_name):
+            self.skill_record.denials += 1
+            self._skill_event(state, "skill_tool_denied", {"tool": tool_name})
+        elif tool_name == "test.run":
             self.sandbox.check_artifacts(run_id, self.config.max_test_output_bytes)
         self._checkpoint(state, "tool_inflight")
         with self.sandbox.admit_workspace(run_id), self.sandbox.admit_artifacts(run_id):
             tool_result = await self.tools.execute(
-                self.registry,
+                tools,
                 decision.action,
                 ctx,
                 min(self.config.tool_timeout_seconds, self._remaining()),

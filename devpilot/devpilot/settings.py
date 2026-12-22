@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, PrivateAttr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from devpilot.interpreters import python_entrypoint
@@ -27,6 +27,13 @@ class Settings(BaseSettings):
         extra="ignore",
         allow_inf_nan=False,
     )
+
+    _expected_binding: str | None = PrivateAttr(default=None)
+    skill_mode: str = "off"
+    skill_name: str | None = None
+    skill_max_chars: int = Field(default=2400, ge=0, le=32768)
+    skills_enabled: bool = True
+    skill_operator_tools: tuple[str, ...] | None = None
 
     model: str = "gpt-4o"
     nl_enabled: bool = False

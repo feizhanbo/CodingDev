@@ -129,6 +129,14 @@ class LangGraphAgentRunner(RuntimeLifecycle):
         })
         return report
 
+    def _account_skill(self, state, *, replay=False):
+        usage = self._skill_usage
+        self.skill_record.injections += bool(usage["chars"])
+        self.skill_record.characters += usage["chars"]
+        self.skill_record.reductions += usage["reduced"]
+        if not replay:
+            self._skill_event(state, "skill_rendered", {**usage, "request": self.request_count})
+
     def _begin_model_request(self, state, messages):
         journal = OperationJournal(self.sandbox, state.run_id)
         operation_id = f"{state.run_id}:model:{self.request_count}"
@@ -143,6 +151,9 @@ class LangGraphAgentRunner(RuntimeLifecycle):
         })
         if previous is not None:
             raise ManualRecoveryRequired("Model receipt must be reconciled before dispatch")
+
+        if getattr(self, "_skill_usage", None):
+            self._account_skill(state)
 
     def _end_model_request(self, state, decision):
         record = self.agent.last_request
@@ -196,6 +207,8 @@ class LangGraphAgentRunner(RuntimeLifecycle):
             current.deadline = min(current.deadline, time.monotonic() + budget["remaining_seconds"])
             self.deadline = current.deadline
             self.request_count, self.attempts_in_turn = number, attempt
+            if getattr(self, "_skill_usage", None):
+                self._account_skill(state, replay=True)
             if receipt.stage == "completed":
                 restore_fields(self.metrics, saved["metrics"])
                 if saved["decision"] is not None:
@@ -290,9 +303,24 @@ class LangGraphAgentRunner(RuntimeLifecycle):
 
         async def context(_):
             messages = self.context_builder.build(state, workspace_path)
-            return {"messages": [message.model_dump() for message in messages]}
+            if self.skill_session.document:
+                builder = self.context_builder
+                remaining = builder.max_context_chars - builder.reserved_chars - sum(
+                    len(message.content) for message in messages
+                )
+                block = self.skill_manager.render(
+                    self.skill_session, state.phase, state.repair_required, remaining
+                )
+                if block.text:
+                    messages.append(LLMMessage(role="user", content=block.text))
+                usage = {"chars": len(block.text), "reduced": block.reduced}
+            else:
+                usage = None
+            return {"messages": [message.model_dump() for message in messages],
+                    "skill_usage": usage}
 
         async def decide(snapshot):
+            self._skill_usage = snapshot.get("skill_usage")
             decision = await self.decide_step(
                 state, [LLMMessage.model_validate(m) for m in snapshot["messages"]]
             )
@@ -370,6 +398,7 @@ class LangGraphAgentRunner(RuntimeLifecycle):
             return deepcopy({
                 "request_count": self.request_count,
                 "attempts_in_turn": self.attempts_in_turn,
+                "skill": self.skill_record.model_dump(mode="json"),
                 "budget": self.budget_service.snapshot(),
                 "guard": {k: v for k, v in vars(self.loop_guard).items() if k != "config"},
                 "metrics": vars(self.metrics),

@@ -60,6 +60,12 @@ async def execute(path, launch_id=None):
     else:
         return
     settings = workbench_settings()
+    if job.get("skill_binding"):
+        options = job["skill_binding"]["options"]
+        settings = settings.model_copy(
+            update={"skill_mode": options["mode"], "skill_name": options["name"]}
+        )
+        settings._expected_binding = job["binding_sha256"]
     job.update(status="running", started_at=datetime.now(UTC).isoformat())
     if job.get("managed"):
         if not store.claim(job):

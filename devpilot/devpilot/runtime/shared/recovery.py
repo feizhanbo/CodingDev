@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from devpilot.domain.state import DevPilotState
 from devpilot.execution import check_execution
 from devpilot.security import forbidden, linked
+from devpilot.skills.models import SkillRecord
 from devpilot.tools.repo.streaming import content_digest
 
 
@@ -44,6 +45,7 @@ class Checkpoint(BaseModel):
     trusted: dict[str, str]
     validation: dict = {}
     purpose: str = "ordinary"
+    skill: SkillRecord | None = None
 
 
 def validate_run_id(run_id: str) -> None:

@@ -20,7 +20,9 @@ if len(wheels) != 1 or not wheels[0].is_file():
     parser.error("Select exactly one built wheel with --wheel")
 wheel = wheels[0]
 with tempfile.TemporaryDirectory(prefix="devpilot-wheel-") as tmp:
-    root = Path(tmp)
+    # Windows TEMP can contain an 8.3 alias (e.g. RUNNER~1). Use one canonical
+    # path for the venv and child cwd so RunLock sees the same physical path.
+    root = Path(tmp).resolve(strict=True)
     env = root / "venv"
     requirements = root / "locked-requirements.txt"
     subprocess.run([

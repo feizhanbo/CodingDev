@@ -27,7 +27,7 @@ async def test_off_baseline(tmp_path):
 
     runner.agent.decide = capture
     result = await runner.run(task)
-    assert calls[0][1] == "6e26b2ca77dfd85a468684f64c2051f41f1c39af76c0de0114d2fe852ada0784"
+    assert calls[0][1] == "6da2454f1e001d23ea046faba977c7ad60cdc4354a138df124a5aa586de78ebe"
     assert [name for name, _ in calls] == [
         "repo.search_code",
         "repo.read_file",

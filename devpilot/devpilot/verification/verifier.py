@@ -145,6 +145,15 @@ class TaskVerifier:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target)
         additions = [p for p in changed if p not in manifest["files"] and is_test(p)]
+        if task.metadata.get("intent") == "test" and any(
+            p not in additions or not p.startswith("tests/") for p in changed
+        ):
+            return VerificationResult(
+                success=False,
+                checks=[*checks, {"name": "test_scope", "passed": False,
+                                  "message": "Only new test modules under tests/ are allowed"}],
+                failure_reason="Changes outside the test-only scope",
+            )
         for relative in additions:
             target = new_tests / relative
             target.parent.mkdir(parents=True, exist_ok=True)

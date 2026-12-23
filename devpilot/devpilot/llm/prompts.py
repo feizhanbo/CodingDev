@@ -40,10 +40,9 @@ CRITICAL RULES:
   Return JSON only with escaped newlines.
 
 EFFICIENCY RULES:
-- Read each file only ONCE. The file content is in your context.
+- Reuse recent file content. For truncated files request only missing line ranges.
 - When applying patches, use the EXACT content you read (including indentation).
-- If a patch fails, do NOT re-read the file. Instead, adjust the patch \
-context lines to match what you already read.
+- After a failed patch inspect the relevant current lines before retrying.
 - After all patches are applied, run tests ONCE. If tests fail, read the \
 error message and fix the specific issue.
 - Do NOT run tests repeatedly without making changes between runs.
@@ -51,7 +50,14 @@ error message and fix the specific issue.
 Decision Format:
 - action: Call a tool with specific arguments
 - finish: Request task completion with summary and risk assessment
-- plan_update: Create or update the implementation plan
+- plan_update: Send the entire file plan. One step per file to WRITE, including new
+  tests. Use a unique relative target path and positive id per step. Merge changes
+  to the same file. Do not add steps for reading, running tests, git or finishing.
+  Put checks in verification_hint. Use earlier step IDs in depends_on and cover
+  ALL acceptance numbers (1-based) in criteria. Example step for criterion 1:
+  {"id":1,"target":"app/orders.py","description":"Change query","status":"pending",
+   "depends_on":[],"criteria":[1],"verification_hint":"run full suite"}
+  The runtime tracks writes. Do not submit plan_update just to report progress.
 
 You MUST output exactly one of: action, finish, or plan_update.
 Use repo.read_file for known locations and repo.search_code to find missing details.

@@ -11,6 +11,45 @@ from devpilot.application.readonly import answer_question, project_sources
 from devpilot.domain.intent import IntentResult
 from devpilot.llm.intent import CLASSIFY, request_json
 
+_NO_BUSINESS_EDITS = re.compile(
+    r"(?:不要|禁止|不许|不得|别)(?:修改|改动?|写)\s*(?:业务|生产|应用)代码(?=\s*(?:[，。；,.!！;]|$))"
+    r"|do not (?:edit|modify|change) (?:production|application|business) code(?=\s*(?:[,.!;]|$))",
+    re.I | re.M,
+)
+_TEST_REQUEST = re.compile(
+    r"(?:只|仅)(?:允许|需要|能)?\s*(?:新增|添加|编写|补充|写|补)\s*"
+    r"(?:(?:API|接口|单元|集成|回归|自动化)\s*)*测试"
+    r"|only (?:add|write) (?:new )?(?:api |unit |integration |regression )?tests?\b",
+    re.I,
+)
+_READ_ONLY = re.compile(
+    r"只读|只(?:需|要)?(?:解释|分析|审查|看看)"
+    r"|(?:不要|禁止|不许|不得|别)(?:做任何)?(?:改|修改|写|新增|添加)"
+    r"|read.only|do not (?:edit|modify|change|write|add)|no changes",
+    re.I,
+)
+
+
+def _restrictions(messages):
+    # Only remove a narrow production-code restriction when the user explicitly
+    # requests a test-only change. Other prohibitions always take precedence.
+    user = "\n".join(m["content"] for m in messages if m["role"] == "user")
+    tests_only = bool(_TEST_REQUEST.search(user))
+    explicit_read = bool(
+        _READ_ONLY.search(_NO_BUSINESS_EDITS.sub("", user) if tests_only else user)
+    )
+    return user, tests_only, explicit_read
+
+
+def _unconfirmed_error_policy(draft, user):
+    # A proposed rejection policy cannot also be a confirmed requirement.
+    code = re.compile(r"(?<![0-9])(?:4[0-9]{2}|4xx|5[0-9]{2}|5xx)(?![0-9])", re.I)
+    policy = re.compile(r"报错|返回错误|错误响应|拒绝|reject|return an error", re.I)
+    if code.search(user) or policy.search(user):
+        return False
+    assumed = any(code.search(a) or policy.search(a) for a in draft.assumptions)
+    return assumed and any(code.search(c) or policy.search(c) for c in draft.acceptance_criteria)
+
 
 class Turn(TypedDict, total=False):
     messages: list[dict]
@@ -31,20 +70,24 @@ def intake(settings, messages, metrics, *, classify_only=False):
             + repr(index)[:1200]
         )
         r = request_json(settings, prompt, state["messages"], IntentResult, metrics)
-        explicit_read = any(
-            re.search(
-                r"只读|只(?:需|要)?(?:解释|分析|审查|看看)"
-                r"|(?:不要|禁止|不许|别)(?:做任何)?(?:改|修改|写)"
-                r"|read.only|do not (?:edit|modify|change)|no changes",
-                m["content"],
-                re.I,
-            )
-            for m in state["messages"]
-            if m["role"] == "user"
-        )
+        user, tests_only, explicit_read = _restrictions(state["messages"])
+        if not explicit_read and r.draft:
+            if tests_only and r.intent != "test":
+                r = IntentResult(
+                    intent="unclear", goal=r.goal, questions=["是否仅新增测试，不修改业务代码？"]
+                )
+            elif _unconfirmed_error_policy(r.draft, user):
+                r = IntentResult(
+                    intent="unclear",
+                    goal=r.goal,
+                    questions=["请确认异常输入的处理方式和预期返回结果。"],
+                )
         if explicit_read and r.draft:
             r = IntentResult(intent="explain", goal=state["messages"][-1]["content"][:2000])
         if r.questions:
+            if explicit_read and r.intent in {"diagnose", "explain", "review"}:
+                first = "现有材料不足，无法确定结论。" + r.questions[0]
+                r = r.model_copy(update={"questions": [first[:2000], *r.questions[1:]]})
             status = "clarify"
         elif r.intent == "unsupported":
             status = "unsupported"

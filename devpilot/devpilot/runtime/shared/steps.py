@@ -159,7 +159,13 @@ class ExecutionSteps:
         self._emit("plan_progress", data)
         self._trace(state.run_id, state.total_steps, state.phase, "plan_progress", data=data)
 
-    def _plan_rejected(self, state, message):
+    def _plan_rejected(self, state, message, *, invalid=False):
+        previous = state.observations[-1] if state.observations else None
+        count = 1
+        if invalid and previous and previous.name == "guardrail_feedback":
+            data = previous.data or {}
+            if data.get("reason") == "invalid_plan" and data.get("message") == message:
+                count += data.get("count", 1)
         self._trace(
             state.run_id, state.total_steps, state.phase, "plan_rejected", data={"reason": message}
         )
@@ -171,9 +177,16 @@ class ExecutionSteps:
                 name="guardrail_feedback",
                 success=False,
                 summary=message,
-                data={"reason": "plan_incomplete", "message": message},
+                data={
+                    "reason": "invalid_plan" if invalid else "plan_incomplete",
+                    "message": message,
+                    "count": count,
+                    "required_next_behavior": "correct_file_plan" if invalid else "complete_work",
+                },
             ),
         )
+        if count >= 3:
+            raise GuardrailViolation(f"Repeated invalid file plan: {message}")
 
     def plan_feedback_step(self, state, decision, plan_update_feedback):
         run_id = state.run_id
@@ -183,7 +196,7 @@ class ExecutionSteps:
             try:
                 planning.install(state, decision.plan_update, self.config.max_modified_files)
             except ValueError as exc:
-                self._plan_rejected(state, str(exc))
+                self._plan_rejected(state, str(exc), invalid=True)
                 return
             self._trace(run_id, state.total_steps, state.phase, event)
             if state.progress:
@@ -207,6 +220,14 @@ class ExecutionSteps:
         # iteration. Placed after plan_update handling so the feedback
         # is observations[-1] (highest recency / not buried).
         if plan_update_feedback:
+            if plan_update_feedback.get("reason") == "unchanged_pass":
+                last = state.observations[-2:]
+                if len(last) == 2 and all(
+                    o.name == "guardrail_feedback"
+                    and (o.data or {}).get("reason") == "unchanged_pass"
+                    for o in last
+                ):
+                    raise GuardrailViolation("Repeated passing test requests without changes")
             feedback_obs = Observation(
                 step_id=state.total_steps + 1,
                 source="runtime",

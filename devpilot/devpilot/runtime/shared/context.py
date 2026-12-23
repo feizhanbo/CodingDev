@@ -81,7 +81,9 @@ class ContextBuilder:
         # 2. Tool schemas message
         tool_schemas = tools_to_openai_format(self.registry)
         if tool_schemas:
-            tools_desc = "Available tools:\n" + json.dumps(tool_schemas, indent=2)
+            tools_desc = "Available tools:\n" + json.dumps(
+                tool_schemas, separators=(",", ":"), ensure_ascii=False
+            )
             messages.append(LLMMessage(role="system", content=tools_desc))
 
         # 3. Task message (always complete - never compress)
@@ -111,16 +113,19 @@ class ContextBuilder:
             phase_instruction = (
                 planning.outstanding(state) or "Full tests passed. Review before finish"
             ) + ". Repair any failed checks first. Never edit baseline tests."
-        if (state.phase == "implementing" or state.progress) and state.task.metadata.get(
-            "conversation_id"
+        if (state.phase in {"implementing", "verifying"} or state.progress) and (
+            missing := strategy.missing_tests(state)
         ):
-            from devpilot.verification.verifier import requires_tests
-
-            if any(requires_tests(c) for c in state.task.acceptance_criteria):
-                phase_instruction += (
-                    " New tests are mandatory. Before test.run, use code.create_file to "
-                    "add a new tests/test_*.py module covering the requested behavior, "
-                    "unless already created. Do not modify baseline tests."
+            phase_instruction += " New tests are mandatory. " + missing
+        if advice := strategy.after_full_pass(state):
+            phase_instruction = advice["message"]
+        if state.observations and state.observations[-1].name == "guardrail_feedback":
+            feedback = state.observations[-1].data or {}
+            if feedback.get("reason") == "invalid_plan":
+                phase_instruction = (
+                    "Correct the rejected plan_update now. "
+                    + feedback["message"]
+                    + " Include only writes, no null targets or separate test.run steps."
                 )
         if phase_instruction:
             messages.append(LLMMessage(role="user", content=phase_instruction))
@@ -335,7 +340,18 @@ class ContextBuilder:
 
         if recent:
             content += f"\n--- Recent Observations (last {len(recent)}) ---\n"
-            for obs in recent:
+            # Keep the latest copy of each identical source excerpt. Different
+            # ranges or changed content must remain visible for patch repair.
+            seen_reads = set()
+            retained = []
+            for obs in reversed(recent):
+                if obs.name == "repo.read_file" and obs.success and obs.data:
+                    key = json.dumps(obs.data, sort_keys=True)
+                    if key in seen_reads:
+                        continue
+                    seen_reads.add(key)
+                retained.append(obs)
+            for obs in reversed(retained):
                 status = "OK" if obs.success else "FAIL"
                 content += (
                     f"  Step {obs.step_id}: [{obs.name}] {status}"
@@ -484,10 +500,12 @@ class ContextBuilder:
             content_text = data.get("content", "")
             path = data.get("path", "")
             start = data.get("start_line", 1)
-            return self._truncate(
-                f"[{path} lines {start}-{data.get('end_line', '?')}]\n{content_text}",
-                2000,
-            )
+            header = f"[{path} lines {start}-{data.get('end_line', '?')}]\n"
+            if len(header) + len(content_text) > 2000:
+                excerpt = content_text[: max(0, 1900 - len(header))]
+                resume = start + excerpt.count("\n")
+                return header + excerpt + f"\n... (truncated; request start_line={resume})"
+            return header + content_text
 
         if name == "code.apply_patch":
             files = data.get("modified_files", [])

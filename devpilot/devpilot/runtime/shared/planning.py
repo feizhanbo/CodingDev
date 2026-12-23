@@ -55,15 +55,19 @@ def blocked_targets(state: DevPilotState) -> set[str]:
 def _validate(plan, criteria_count, max_files):
     if not 1 <= len(plan.steps) <= max_files:
         raise ValueError(f"Use between 1 and {max_files} file steps")
-    targets = set()
+    targets = {}
     ids = set()
     coverage = set()
     for step in plan.steps:
         path = step.target or ""
+        label = f"Step {step.id}"
+        if not path.strip():
+            raise ValueError(
+                f"{label}: missing target. Specify one file to write or remove this step. "
+                "Put checks in verification_hint, not a separate step."
+            )
         if (
-            not path
-            or len(path) > 300
-            or path in targets
+            len(path) > 300
             or forbidden(path)
             or path.startswith("/")
             or ":" in path
@@ -71,7 +75,12 @@ def _validate(plan, criteria_count, max_files):
             or not path.isprintable()
             or any(p in {"", ".", ".."} for p in path.split("/"))
         ):
-            raise ValueError("Each step needs a unique safe relative target file")
+            raise ValueError(f"{label}: unsafe target. Use an allowed relative file path.")
+        if path in targets:
+            raise ValueError(
+                f"{label}: duplicate target {path!r} from step {targets[path]}. "
+                "Merge both steps and their criteria. Update dependent IDs."
+            )
         if step.id <= 0 or step.id in ids:
             raise ValueError("Use unique positive step IDs")
         if not set(step.depends_on) <= ids:
@@ -82,7 +91,7 @@ def _validate(plan, criteria_count, max_files):
         ):
             raise ValueError("Use concise nonempty file step descriptions")
         ids.add(step.id)
-        targets.add(path)
+        targets[path] = step.id
         coverage.update(step.criteria)
     if coverage != set(range(1, criteria_count + 1)):
         raise ValueError(f"Cover all acceptance criteria with numbers 1 through {criteria_count}")
@@ -97,9 +106,13 @@ def install(state: DevPilotState, plan: ImplementationPlan, max_files: int):
         state.plan = plan
         return
     _validate(plan, len(state.task.acceptance_criteria), max_files)
-    if needs_test_file(state):
+    if needs_test_file(state) or state.task.metadata.get("intent") == "test":
         from devpilot.verification.evidence import is_test
 
+        if state.task.metadata.get("intent") == "test":
+            for step in plan.steps:
+                if not step.target.startswith("tests/") or not is_test(step.target):
+                    raise ValueError(f"Step {step.id}: only new test modules under tests/ allowed")
         if not any(is_test(step.target) for step in plan.steps):
             raise ValueError("Include a new pytest module in the plan for the required tests")
     old = {s.id: s for s in state.plan.steps} if state.progress else {}

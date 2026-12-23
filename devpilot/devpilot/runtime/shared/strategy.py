@@ -48,7 +48,8 @@ def classify(obs: Observation) -> str:
 def fingerprint(action: ToolAction) -> str:
     args = action.arguments
     if action.tool == "test.run":
-        args = [args.get("target") or ".", args.get("extra_args") or []]
+        extra = args.get("extra_args") or []
+        args = [args.get("target") or ".", [flag for flag in extra if flag != "-q"]]
     elif action.tool == "code.apply_patch":
         args = str(args.get("patch", "")).rstrip("\n")
     payload = json.dumps([action.tool, args], sort_keys=True)
@@ -99,11 +100,10 @@ def guidance(obs: Observation) -> str:
 def diagnosis(state: DevPilotState, action: ToolAction) -> dict | None:
     """Persist only a digest of the attempted arguments, never another copy of a patch."""
     obs = state.observations[-1]
-    if not is_custom(state) or action.tool not in {"test.run", "code.apply_patch"}:
-        return None
-    if obs.success:
-        if action.tool == "test.run" and obs.data is not None:
-            obs.data["full_suite"] = planning.full_suite(action)
+    if obs.success and action.tool == "test.run" and obs.data is not None:
+        obs.action_digest = fingerprint(action)
+        obs.data["full_suite"] = planning.full_suite(action)
+    if obs.success or not is_custom(state) or action.tool not in {"test.run", "code.apply_patch"}:
         return None
     category = classify(obs)
     obs.action_digest = fingerprint(action)
@@ -122,11 +122,91 @@ def is_custom(state: DevPilotState) -> bool:
     return bool(state.task.metadata.get("conversation_id")) or state.task.id.startswith("CUSTOM-")
 
 
+def missing_tests(state: DevPilotState) -> str:
+    from devpilot.verification.evidence import is_test
+    from devpilot.verification.verifier import requires_tests
+
+    needs_tests = state.task.metadata.get("intent") == "test" or any(
+        requires_tests(c) for c in state.task.acceptance_criteria
+    )
+    if needs_tests and not any(is_test(p) for p in state.modified_files):
+        return (
+            "Add a new tests/test_*.py module with code.create_file, then run the full suite. "
+            "Do not edit baseline tests."
+        )
+    return ""
+
+
+def repeated_target(state: DevPilotState, action: ToolAction) -> dict | None:
+    if state.repair_required or not state.modified_files:
+        return None
+    key = fingerprint(action)
+    for obs in reversed(state.observations):
+        if changed(obs) or obs.name == "verification_failed":
+            break
+        if obs.name != "test.run":
+            continue
+        if not obs.success:
+            break
+        if obs.action_digest == key and not (obs.data or {}).get("full_suite"):
+            advice = after_full_pass(state)
+            if advice:
+                return advice
+            next_step = missing_tests(state) or planning.outstanding(state)
+            return {
+                "reason": "unchanged_pass",
+                "required_next_behavior": "complete_work",
+                "message": f"Targeted tests passed at step {obs.step_id}. "
+                + (next_step or "Run test.run with empty arguments for the full suite."),
+            }
+    return None
+
+
+def after_full_pass(state: DevPilotState) -> dict | None:
+    """Advise on current receipts only. Never accept work on the model's behalf."""
+    if state.repair_required or not state.modified_files:
+        return None
+    for obs in reversed(state.observations):
+        if changed(obs) or obs.name == "verification_failed":
+            return None
+        if obs.name != "test.run":
+            continue
+        if not obs.success:
+            return None
+        if (obs.data or {}).get("full_suite"):
+            break
+    else:
+        return None
+
+    if state.progress and state.progress.suite_step is None:
+        # A revised plan needs its own full-suite receipt.
+        return None
+    remaining = missing_tests(state) or planning.outstanding(state)
+    return {
+        "reason": "unchanged_pass",
+        "required_next_behavior": "complete_work" if remaining else "finish",
+        "message": f"Full suite passed at step {obs.step_id}. "
+        + (
+            remaining or "If all criteria are met, request finish now for independent verification."
+        ),
+    }
+
+
 def before_dispatch(state: DevPilotState, decision: AgentDecision) -> dict | None:
     """Return actionable feedback without invoking a tool or spending a test retry."""
-    if not is_custom(state) or decision.plan_update:
+    if decision.plan_update:
         return None
     action = decision.action
+    if action and action.tool == "test.run":
+        return_on_pass = (
+            after_full_pass(state)
+            if planning.full_suite(action)
+            else repeated_target(state, action)
+        )
+        if return_on_pass:
+            return return_on_pass
+    if not is_custom(state):
+        return None
     if decision.finish or (action and action.tool in WRITES):
         reason = planning.required(state)
         if reason and not state.progress:

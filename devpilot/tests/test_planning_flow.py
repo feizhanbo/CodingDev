@@ -370,3 +370,26 @@ async def test_file_plan_enforces_dependencies_and_full_test(tmp_path):
     assert saved["observations"][1]["data"]["reason"] == "file_plan_required"
     assert saved["progress"]["suite_step"] == history[-1]["suite_step"]
     assert not (baseline / "tests/test_y.py").exists()
+
+
+async def test_repeated_green_suite_redirects_to_independent_verification(tmp_path: Path) -> None:
+    baseline = tmp_path / "baseline"
+    _setup_baseline(baseline)
+    runner = _make_runner(
+        [
+            _resp_action("repo.read_file", path="app.py"),
+            _resp_action("code.apply_patch", patch=PATCH_MODIFY_APP),
+            _resp_action("test.run"),
+            _resp_action("test.run"),
+            _resp_finish(),
+        ],
+        RuntimeConfig(max_steps=20),
+        baseline,
+        tmp_path,
+    )
+    result = await runner.run(_make_task())
+    assert result.status == "completed"
+    events = _read_trace_events(Path(runner.sandbox.runs_root) / result.run_id)
+    assert sum(e["event"] == "guardrail_triggered" for e in events) == 1
+    assert any(e["event"] == "verifier_result" for e in events)
+    assert sum(o.name == "test.run" for o in result.observations) == 1

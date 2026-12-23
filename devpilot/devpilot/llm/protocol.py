@@ -11,7 +11,7 @@ SCHEMA_HINT = (
     '"plan_update": {"goal": "string", "steps": [{"id": int, '
     '"description": "string", "status": "pending|running|completed'
     '|failed|skipped", "verification_hint": "string|null", '
-    '"target": "relative file path|null", "depends_on": [int], "criteria": [int]}], '
+    '"target": "relative path of one file to write", "depends_on": [int], "criteria": [int]}], '
     '"revision": int}}\n\n'
     "Provide exactly one of: action, finish, or plan_update.\n"
     "Use tool names with dots (e.g. repo.search_code, code.apply_patch, "

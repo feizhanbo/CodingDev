@@ -122,7 +122,9 @@ class LoopGuard:
             self.consecutive_plan_update_count += 1
             self.consecutive_no_action_count += 1
 
-        # planning phase: always allow plan updates.
+        # Apply the safety net before phase-specific soft feedback can return.
+        if self.consecutive_no_action_count >= 5:
+            raise GuardrailViolation("Too many consecutive decisions without action")
         if phase == "planning":
             return None
 
@@ -158,10 +160,6 @@ class LoopGuard:
                     "phase": phase,
                     "required_next_behavior": "take_concrete_action",
                 }
-
-        # Safety net: too many consecutive decisions without action.
-        if self.consecutive_no_action_count >= 5:
-            raise GuardrailViolation("Too many consecutive decisions without action")
 
         return None
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated
@@ -95,7 +96,7 @@ def register(app, settings, enqueue, get_job, projects):
         try:
             with RunLock(file(cid).with_suffix(".lock")):
                 yield
-        except (ValueError, KeyError, OSError) as exc:
+        except (ValueError, KeyError, OSError, sqlite3.Error) as exc:
             raise HTTPException(
                 409, str(exc) if isinstance(exc, ValueError) else "操作失败，请检查版本或存储"
             ) from exc
@@ -109,8 +110,6 @@ def register(app, settings, enqueue, get_job, projects):
     def turn(c, message):
         if not settings.api_key:
             raise HTTPException(400, "请先配置模型 API Key")
-        if c["turns"] >= 8:
-            raise HTTPException(409, "本轮已达上限，请开始新一轮需求")
         return bound(c).turn(c, message)
 
     @app.get("/api/conversations")

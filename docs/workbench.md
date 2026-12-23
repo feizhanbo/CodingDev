@@ -43,7 +43,7 @@
 在 devpilot/.env 设置 `DEVPILOT_NL_ENABLED=true`，重启工作台并重新构建前端。Linux 可用 `DEVPILOT_NL_ENABLED=true ./workbench.sh --build`。默认关闭，设为 false 并重启可恢复经典入口。原有任务、评测和自检继续使用同一执行队列。
 
 1. 在“自然语言研发”输入需求，无需题号。例：“给订单列表加金额范围过滤，按 total_amount 计算，含上下限，允许单边，反向区间返回 400，先过滤再分页，保留原行为并新增测试。”
-2. 根据追问补充信息，检查草稿中的验收条件和假设。编辑后先保存，只有点击“确认并启动研发”才创建 CUSTOM 任务。会话内出现明确只读限制时，另开会话再提交修改。每轮需求最多 8 次输入，超过 3 轮澄清后可手填或在同一会话点击“开始新一轮需求”。
+2. 根据追问补充信息，检查草稿中的验收条件和假设。编辑后先保存，只有点击“确认并启动研发”才创建 CUSTOM 任务。会话内出现明确只读限制时，另开会话再提交修改。每轮可连续输入，超出上下文预算时请缩小范围，超过 3 轮澄清后可手填或在同一会话点击“开始新一轮需求”。
 3. 问答示例为“只解释订单列表在哪里分页”。系统按文件名和关键词从受控项目文件中选取有界 Python 片段，发送到配置的模型，不执行仓库命令。返回文件及行号，仅校验引用范围，结论仍需审阅。
 4. 同一浏览器标签页通过 sessionStorage 恢复最近会话，选择自然语言运行可读取其关联会话。独立浏览器可搜索标题或打开 ?thread=会话ID。会话和自然语言任务保存在 runs_root/workbench.sqlite3，代码快照在 runs_root/versions。按本地敏感数据管理。不要输入凭据，使用前确认允许将需求和相关代码发送给供应商。识别和只读回答独立使用 OpenAI 兼容 JSON API，执行阶段沿用所选适配器，各阶段分别计量。
 5. 会话接口前缀为 /api/conversations。POST 创建传 message、key，GET /{id} 查看，POST /{id}/messages 传 revision、message，PATCH /{id}/draft 传 revision、draft，POST /{id}/execute 传 revision、key。key 使用 UUID。重复执行使用原 key，版本冲突先重新读取。请求失败不自动重放，启动状态不明时先检查运行记录。
@@ -57,6 +57,8 @@
 - 接口还提供 GET /api/conversations?q=标题&archived=false&offset=0&limit=50。单会话下 GET messages 支持 offset、limit，PATCH 会话接收 revision、title、archived。POST review 接收 revision、job_id、accept、checked（从零开始的验收条件序号）和 note。POST restart 可指定历史 index，-1 回到初始版本，省略则保留代码。GET export/{index}?cumulative=true 下载累计补丁。POST /api/jobs/{job_id}/cancel 请求取消。
 
 ### 迁移与回退
+
+无写入迁移预检、备份校验、恢复演练和未引用版本清理见 [S4 操作手册](s4-recovery.md)。
 
 停止服务及 Worker 后一起备份运行目录和工作区，原路径下恢复。运行目录必须与代码隔离。首次打开自然语言功能时自动导入旧 conversations/*.json，保留原文件。可在 devpilot 目录先用以下命令检查旧数据，第一条只初始化数据库结构和打印预检报告。损坏文件或缺失任务单独列出，旧已提交会话只读，不将历史 completed 当作已接受。
 

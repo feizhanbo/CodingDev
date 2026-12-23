@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import subprocess
 import sys
 from io import BytesIO
 from types import SimpleNamespace
@@ -17,6 +18,9 @@ from devpilot.domain.decision import AgentDecision, FinishIntent, ToolAction
 from devpilot.domain.intent import IntentResult, TaskDraft
 from devpilot.llm.base import LLMResponse
 from devpilot.llm.fake import FakeLLMClient
+from devpilot.persistence.maintenance import maintain
+from devpilot.persistence.threads import ThreadStore
+from devpilot.security import process_environment
 from devpilot.settings import Settings
 from devpilot.web import server, worker
 from devpilot.workspace.versions import Versions
@@ -73,6 +77,42 @@ def create(client, key="a"):
     return c, URL + "/" + c["id"]
 
 
+def crash_process(cfg, jid, action):
+    # Exit without running any Python context manager or SQLite cleanup.
+    code = """
+import os, sys, psutil
+from contextlib import contextmanager
+from devpilot.settings import Settings
+from devpilot.application.threads import Threads
+from devpilot.persistence.threads import ThreadStore
+
+root, project, jid, action = sys.argv[1:]
+service = Threads(Settings(_env_file=None, runs_root=root, base_repo=project))
+job = service.store.job(jid)
+if action == "claim":
+    job.update(status="running", pid=os.getpid(), process_started=psutil.Process().create_time())
+    if service.store.claim(job):
+        os._exit(71)
+else:
+    thread = service.store.get(job["task"]["metadata"]["conversation_id"])
+    transaction = ThreadStore.transaction
+    @contextmanager
+    def before_commit(store):
+        with transaction(store) as db:
+            yield db
+            if db.total_changes:
+                os._exit(71)
+    ThreadStore.transaction = before_commit
+    service.review(thread, job, True, [0], "")
+"""
+    child = subprocess.run(
+        [sys.executable, "-c", code, cfg.runs_root, cfg.base_repo, jid, action],
+        env=process_environment(),
+        timeout=60,
+    )
+    assert child.returncode == 71
+
+
 async def test_two_deliveries_across_restart(setup, monkeypatch, tmp_path):
     cfg = setup
     client = TestClient(server.create_app(cfg))
@@ -123,9 +163,29 @@ async def test_two_deliveries_across_restart(setup, monkeypatch, tmp_path):
         report.write_bytes(original + b" ")
         assert client.post(url + "/review", json={**body, "checked": [0]}).status_code == 409
         report.write_bytes(original)
-        assert client.post(
-            url + "/review", json={**body, "checked": [0], "criterion_notes": ["x", "y"]}
-        ).status_code == 409
+        assert (
+            client.post(
+                url + "/review", json={**body, "checked": [0], "criterion_notes": ["x", "y"]}
+            ).status_code
+            == 409
+        )
+        if not i:
+            import errno
+
+            ready = client.get(url).json()
+            review = {**body, "checked": [0]}
+            with monkeypatch.context() as patch:
+
+                def full(*args):
+                    raise OSError(errno.ENOSPC, "disk full")
+
+                patch.setattr(Versions, "freeze", full)
+                assert client.post(url + "/review", json=review).status_code == 409
+            assert client.get(url).json() == ready
+            crash_process(cfg, jid, "accept")
+            client = TestClient(server.create_app(cfg))
+            assert client.get(url).json() == ready
+            versions.open(ready["head"])
         response = client.post(
             url + "/review",
             json={**body, "checked": [0], "criterion_notes": ["核验 local-offline"]},
@@ -158,6 +218,14 @@ async def test_two_deliveries_across_restart(setup, monkeypatch, tmp_path):
     assert "补充负数" not in accepted_memory(rollback)
     assert "修复加法" in accepted_memory(rollback)
     assert client.get(url + "/export/1").is_success
+    backup, restored = tmp_path / "backup", tmp_path / "restored"
+    maintain("backup", versions.runs, backup)
+    maintain("restore", backup, restored)
+    reopened = TestClient(server.create_app(cfg.model_copy(update={"runs_root": str(restored)})))
+    assert reopened.get(url).json() == rollback
+    assert reopened.get(url + "/export/1?bundle=true").is_success
+    with pytest.raises(ValueError, match="referenced"):
+        maintain("clean", restored, digest=c["head"])
 
 
 def test_queue_and_decline(setup, monkeypatch):
@@ -194,8 +262,6 @@ def test_vault_refuses_drift(setup):
 def test_migrate_json_once_and_keep_original(setup):
     from pathlib import Path
 
-    from devpilot.persistence.threads import ThreadStore
-
     root = Path(setup.runs_root)
     old = root / "conversations"
     old.mkdir(parents=True)
@@ -213,8 +279,11 @@ def test_migrate_json_once_and_keep_original(setup):
     path = old / (cid + ".json")
     path.write_text(json.dumps(data))
     (old / ("f" * 32 + ".json")).write_text("{")
+    preview = maintain("preflight", root)
+    assert not (root / "workbench.sqlite3").exists()
     store = ThreadStore(root)
     report = store.migrate(True)
+    assert report == preview
     assert not store.get(cid) and report["missing_jobs"] == [cid] and report["invalid"]
     client = TestClient(server.create_app(setup))
     assert client.get(URL + "/" + cid).json()["legacy"]
@@ -295,3 +364,95 @@ def test_byte_exact_export_with_autocrlf(setup, monkeypatch):
     (store.open(final) / "empty.txt").write_bytes(b"changed")
     with pytest.raises(ValueError, match="版本已变化"):
         store.export(base, final)
+
+
+def test_long_thread_drift_retry_and_lost_worker(setup, monkeypatch):
+    client = TestClient(server.create_app(setup))
+    c, url = create(client)
+    for i in range(9):
+        response = client.post(
+            url + "/messages", json=dict(message=f"追加需求{i}", revision=c["revision"])
+        )
+        assert response.is_success
+        c = response.json()
+    assert c["turns"] == 10 and c["status"] == "draft"
+    store = ThreadStore(setup.runs_root)
+    repo = Versions(setup).project
+    (repo / "new.py").write_text("x=1")
+    body = dict(key="launch_key_unique_10", revision=10)
+    assert client.post(url + "/execute", json=body).status_code == 409
+    body["acknowledge_source"] = client.get(url + "/source").json()["digest"]
+    (repo / "new.py").write_text("x=2")
+    assert client.post(url + "/execute", json=body).status_code == 409
+    assert not store.ids()
+    body["acknowledge_source"] = client.get(url + "/source").json()["digest"]
+    with monkeypatch.context() as patch:
+        patch.setattr(server.subprocess, "Popen", lambda *a, **kw: SimpleNamespace(pid=os.getpid()))
+        patch.setattr(server.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout="rev"))
+        job = client.post(url + "/execute", json=body).json()
+    jid = job["job_id"]
+    assert client.post(url + "/execute", json=body).json()["job_id"] == jid
+    crash_process(setup, jid, "claim")
+    assert store.job(jid)["status"] == "running" and not store.claim(job)
+    with pytest.raises(ValueError, match="outstanding"):
+        maintain("clean", Versions(setup).runs)
+    restarted = TestClient(server.create_app(setup))
+    assert restarted.get("/api/jobs/" + jid).json()["status"] == "interrupted"
+    assert restarted.post(url + "/execute", json=body).json()["job_id"] == jid
+    assert store.ids() == [jid]
+    original = restarted.get(url).json()
+    assert original["head"] == c["initial"] and original["messages"] == c["messages"]
+
+
+def test_branch_with_identical_content():
+    from devpilot.application.threads import accepted_memory
+
+    def entry(title, base, snapshot, parent):
+        return dict(
+            title=title,
+            criteria=[],
+            constraints=[title + "限制"],
+            base=base,
+            snapshot=snapshot,
+            parent_index=parent,
+        )
+
+    history = [
+        entry("第一版", "a", "b", None),
+        entry("放弃", "b", "b", 0),
+        entry("继续", "b", "c", 0),
+    ]
+    memory = accepted_memory(dict(history=history, head_index=2, head="c"))
+    assert "第一版限制" in memory and "继续限制" in memory and "放弃" not in memory
+    assert not accepted_memory(dict(history=history, head_index=-1, head="b"))
+
+
+def test_maintenance_fails_closed(setup, tmp_path):
+    client = TestClient(server.create_app(setup))
+    c, _ = create(client)
+    versions = Versions(setup)
+    root = versions.runs
+    (versions.project / "new.py").write_text("x=1")
+    unused = versions.freeze(versions.project)
+    assert maintain("clean", root) == {"unreferenced": [unused]}
+    backup = tmp_path / "copy"
+    maintain("backup", root, backup)
+    with pytest.raises(ValueError, match="destination"):
+        maintain("restore", backup, root)
+    (backup / "runs" / "versions" / unused / "new.py").write_text("tampered")
+    with pytest.raises(ValueError, match="mismatch"):
+        maintain("restore", backup, tmp_path / "bad")
+    assert not (tmp_path / "bad").exists()
+    with pytest.raises(ValueError, match="referenced"):
+        maintain("clean", root, digest=c["head"])
+    legacy = root / "conversations" / ("f" * 32 + ".json")
+    legacy.write_text("{")
+    with pytest.raises(ValueError):
+        maintain("clean", root, digest=unused)
+    legacy.write_text(json.dumps({"head": unused}))
+    with pytest.raises(ValueError, match="referenced"):
+        maintain("clean", root, digest=unused)
+    legacy.unlink()
+    maintain("clean", root, digest=unused)
+    assert not (versions.root / unused).exists()
+    versions.open(c["head"])

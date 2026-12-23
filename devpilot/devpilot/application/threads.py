@@ -34,10 +34,18 @@ def accepted_memory(c):
     selected = c.get("head")
     rows = []
     constraints = []
-    for item in reversed(c.get("history", [])):
+    # Content can recur on different branches. Prefer explicit history edges
+    # and fall back to digest matching only for legacy entries.
+    index = c.get("head_index")
+    history = c.get("history", [])
+    for i in reversed(range(len(history))):
+        if index is not None and i != index:
+            continue
+        item = history[i]
         if not selected or item.get("snapshot") != selected:
             continue
         selected = item["base"]
+        index = item.get("parent_index")
         constraints.extend(item["constraints"])
         rows.append(f"{item['title']} ({item['snapshot'][:10]}): " + " / ".join(item["criteria"]))
     pinned = "\n".join(dict.fromkeys(constraints))
@@ -171,6 +179,8 @@ class Threads:
             item["result_sha256"] = job["result_sha256"]
             item["modified_files"] = job["modified_files"]
             self.versions.export(c["head"], item["snapshot"])
+            item["parent_index"] = c.get("head_index")
+            c["head_index"] = len(c.get("history", []))
             c["head"] = item["snapshot"]
         item["checked"] = checked if accept else []
         c.setdefault("history", []).append(item)
@@ -209,6 +219,7 @@ class Threads:
                 raise ValueError("未找到已验收版本")
             self.versions.open(target)
             c.setdefault("restores", []).append(dict(at=now(), before=c["head"], after=target))
+            c["head_index"] = index
             c["head"] = target
             description = f"已切换至代码版本 {target[:10]}"
         c["messages"].append(dict(role="assistant", content=description, at=now()))

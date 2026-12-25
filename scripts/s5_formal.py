@@ -47,6 +47,8 @@ def conversation(cfg, expected, prompt):
     for message in prompt if expected == "clarify" else [prompt]:
         service.turn(thread, message)
         steps.append(thread["status"])
+        if thread["status"] in {"error", "interrupted"}:
+            raise RuntimeError("Conversation failed")
         if thread.get("job_id") or service.store.ids():
             raise RuntimeError("Unexpected dispatch")
     return dict(
@@ -104,6 +106,10 @@ async def main(args):
         max_tokens=cfg.max_tokens,
     )
     meter.save()
+    await run_rows(cfg, meter, rows)
+
+
+async def run_rows(cfg, meter, rows):
     base = candidate_digest(packaged_baseline())
     for name, kind, expected, prompt in rows:
         row = dict(sample=name, kind=kind, expected=expected, status="RUNNING", calls=[])
@@ -127,7 +133,7 @@ async def main(args):
         finally:
             active_meter.reset(token)
             row["duration_ms"] = round(1000 * (time.monotonic() - start))
-            if meter.pending:
+            if meter.pending and not meter.data["stop"]:
                 meter.data["stop"] = "unknown_usage"
             if candidate_digest(packaged_baseline()) != base:
                 meter.data["stop"] = "source_changed"

@@ -61,8 +61,10 @@ def check(folder):
                         page.context.set_offline(False)
                     send.click()
                     expect(panel.get_by_label("标题", exact=True)).to_have_value(name)
-                for page in (a, b):
-                    page.get_by_text("确认并启动研发", exact=True).click()
+                a.get_by_text("确认并启动研发", exact=True).click()
+                # Click completion alone does not establish which window obtained the slot.
+                expect(a.get_by_text("停止开发", exact=True)).to_be_visible(timeout=15000)
+                b.get_by_text("确认并启动研发", exact=True).click()
                 b.get_by_text("取消排队", exact=True).click(timeout=15000)
                 b.on("dialog", lambda d: d.accept())
                 b.get_by_text("未采纳，继续对话", exact=True).click()

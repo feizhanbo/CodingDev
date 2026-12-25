@@ -18,10 +18,19 @@ REV = "ab4c19b1a7bd61e6b01b176f3c6b606a46af3c02"
 
 
 class Ledger:
-    def __init__(self, folder, cfg, *, requests=30, seconds=900):
+    def __init__(
+        self,
+        folder,
+        cfg,
+        *,
+        requests=30,
+        seconds=900,
+        revision=REV,
+        limits=(2000000, 1000000),
+    ):
         self.path = folder / "ledger.json"
         self.data = dict(
-            revision=REV,
+            revision=revision,
             dataset=digest(catalog()),
             model=cfg.model,
             backend=cfg.llm_backend,
@@ -30,8 +39,8 @@ class Ledger:
             requests=0,
             input_tokens=0,
             output_tokens=0,
-            input_limit=2000000,
-            output_limit=1000000,
+            input_limit=limits[0],
+            output_limit=limits[1],
             rows=[],
             stop=None,
         )
@@ -110,6 +119,10 @@ async def pilot(folder):
         raise ValueError("Check provider configuration")
     folder.mkdir(mode=0o700)
     ledger = Ledger(folder, cfg)
+    await run_pilot(folder, cfg, ledger)
+
+
+async def run_pilot(folder, cfg, ledger):
     for name, kind, expected, prompt in samples("preflight", catalog()):
         row = dict(sample=name, kind=kind, status="RUNNING", calls=[])
         ledger.data["rows"].append(row)
@@ -119,12 +132,17 @@ async def pilot(folder):
         try:
             if kind == "question":
                 answer = answer_question(cfg, prompt, [])
-                atomic_write(folder / "private-answer.json", json.dumps(answer, ensure_ascii=False))
+                atomic_write(
+                    folder / "private-answer.json",
+                    json.dumps(answer, ensure_ascii=False),
+                )
                 row.update(status="NOT_EVALUATED", stage="review")
             else:
                 row.update(
                     await run_sample(
-                        cfg, "preflight", dict(kind=kind, expected=expected, prompt=prompt)
+                        cfg,
+                        "preflight",
+                        dict(kind=kind, expected=expected, prompt=prompt),
                     )
                 )
         except Exception as exc:
@@ -132,7 +150,7 @@ async def pilot(folder):
         finally:
             active_meter.reset(token)
             row["duration_ms"] = round(1000 * (time.monotonic() - start))
-            if ledger.pending:
+            if ledger.pending and not ledger.data["stop"]:
                 ledger.data["stop"] = "unknown_usage"
             if not row["calls"] or ledger.data["stop"]:
                 row["status"] = "ERROR"

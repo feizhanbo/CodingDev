@@ -19,7 +19,7 @@ def verdict(items, minimum):
     return "PASS" if items.count("PASS") >= minimum else "FAIL"
 
 
-def score(folder, reviews):
+def score(folder, reviews, *, revision=REV):
     pilot = json.loads((folder / "ledger.json").read_bytes())
     path = folder / "formal/ledger.json"
     formal = json.loads(path.read_bytes()) if path.is_file() else None
@@ -30,7 +30,7 @@ def score(folder, reviews):
         if ledger is None:
             continue
         if (
-            ledger["revision"] != REV
+            ledger["revision"] != revision
             or ledger["dataset"] != digest(catalog())
             or ledger["skill"] != "off"
             or ledger["model"] != pilot["model"]
@@ -153,7 +153,7 @@ def score(folder, reviews):
     ):
         ability = "FAIL"
     return dict(
-        revision=REV,
+        revision=revision,
         dataset=pilot["dataset"],
         model=pilot["model"],
         skill="off",

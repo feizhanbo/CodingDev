@@ -346,7 +346,10 @@ class LangGraphAgentRunner(RuntimeLifecycle):
 
         def finish_turn(snapshot):
             self.plan_feedback_step(
-                state, AgentDecision.model_validate(snapshot["decision"]), snapshot.get("feedback")
+                state, AgentDecision.model_validate(snapshot["decision"]), snapshot.get("feedback"),
+                workspace=(recovery_inventory(Path(workspace_path))
+                           if snapshot["decision"].get("plan_update") and state.progress else None),
+                trusted_files=snapshot["recovery"]["trusted"],
             )
             self.attempts_in_turn = 0
             self._checkpoint(state)
@@ -371,7 +374,7 @@ class LangGraphAgentRunner(RuntimeLifecycle):
             result = self.observe_step(
                 state, AgentDecision.model_validate(snapshot["decision"]),
                 ToolResult.model_validate(snapshot["tool_result"]), snapshot["tool_duration"],
-                start_time,
+                start_time, snapshot["recovery"]["workspace"],
             )
             if result is not None:
                 return {"domain": state.model_dump(), "result": result.model_dump()}

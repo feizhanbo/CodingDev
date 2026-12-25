@@ -117,10 +117,14 @@ class ContextBuilder:
             missing := strategy.missing_tests(state)
         ):
             phase_instruction += " New tests are mandatory. " + missing
+        if repair := strategy.repair_instruction(state):
+            phase_instruction = repair
         if advice := strategy.after_full_pass(state):
             phase_instruction = advice["message"]
         if state.observations and state.observations[-1].name == "guardrail_feedback":
             feedback = state.observations[-1].data or {}
+            if feedback.get("reason") in {"read_loop", "unchanged_failure"}:
+                phase_instruction = feedback["message"]
             if feedback.get("reason") == "invalid_plan":
                 phase_instruction = (
                     "Correct the rejected plan_update now. "
@@ -503,8 +507,12 @@ class ContextBuilder:
             header = f"[{path} lines {start}-{data.get('end_line', '?')}]\n"
             if len(header) + len(content_text) > 2000:
                 excerpt = content_text[: max(0, 1900 - len(header))]
-                resume = start + excerpt.count("\n")
+                resume = strategy.read_resume(data)
                 return header + excerpt + f"\n... (truncated; request start_line={resume})"
+            if data.get("truncated"):
+                return (
+                    header + content_text + f"\nContinue at start_line={strategy.read_resume(data)}"
+                )
             return header + content_text
 
         if name == "code.apply_patch":

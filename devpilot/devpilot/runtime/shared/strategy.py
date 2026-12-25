@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 
 from devpilot.domain.decision import AgentDecision, ToolAction
 from devpilot.domain.state import DevPilotState, Observation
@@ -49,7 +50,9 @@ def fingerprint(action: ToolAction) -> str:
     args = action.arguments
     if action.tool == "test.run":
         extra = args.get("extra_args") or []
-        args = [args.get("target") or ".", [flag for flag in extra if flag != "-q"]]
+        if isinstance(extra, list):
+            extra = [flag for flag in extra if flag != "-q"]
+        args = [args.get("target") or ".", extra]
     elif action.tool == "code.apply_patch":
         args = str(args.get("patch", "")).rstrip("\n")
     payload = json.dumps([action.tool, args], sort_keys=True)
@@ -103,7 +106,7 @@ def diagnosis(state: DevPilotState, action: ToolAction) -> dict | None:
     if obs.success and action.tool == "test.run" and obs.data is not None:
         obs.action_digest = fingerprint(action)
         obs.data["full_suite"] = planning.full_suite(action)
-    if obs.success or not is_custom(state) or action.tool not in {"test.run", "code.apply_patch"}:
+    if obs.success or action.tool not in {"test.run", "code.apply_patch"}:
         return None
     category = classify(obs)
     obs.action_digest = fingerprint(action)
@@ -192,6 +195,106 @@ def after_full_pass(state: DevPilotState) -> dict | None:
     }
 
 
+def read_resume(data):
+    """Return the first line not shown completely in the prompt."""
+    start = data.get("start_line", 1)
+    header = f"[{data.get('path', '')} lines {start}-{data.get('end_line', '?')}]\n"
+    content = data.get("content", "")
+    if len(header) + len(content) > 2000:
+        return start + content[: max(0, 1900 - len(header))].count("\n")
+    if data.get("truncated"):
+        return data.get("end_line", start) + 1
+    return None
+
+
+def _since_progress(state):
+    reads = []
+    failure = None
+    for obs in reversed(state.observations):
+        if obs.name in WRITES or obs.name in {"test.run", "verification_failed"}:
+            if not obs.success:
+                failure = obs
+            break
+        if obs.name == "repo.read_file":
+            reads.append(obs.data or {})
+    return reads, failure
+
+
+def _patch_location(obs):
+    match = re.search(r"patch failed: ([^\n]{1,260}):(\d{1,8})", obs.summary)
+    if match:
+        return match[1], max(1, int(match[2]))
+    return None
+
+
+def next_move(state):
+    """Keep the patch failure actionable even after inspecting other files."""
+    reads, failure = _since_progress(state)
+    if failure and failure.name == "code.apply_patch":
+        if "Protected" in failure.summary:
+            return "Protected baseline. Create a new tests/test_*.py module and revise the plan."
+        location = _patch_location(failure)
+        if location:
+            path, line = location
+            if any(
+                d.get("path") == path and d.get("start_line", 1) <= line <= d.get("end_line", 0)
+                for d in reads
+            ):
+                return (
+                    f"Rebuild a small code.apply_patch for {path}:{line} using the new excerpt. "
+                    "Preserve whitespace, omit line numbers and fix the hunk header. Then test."
+                )
+            return (
+                f"Patch failed at {path}:{line}. Read only {path} lines "
+                f"{max(1, line - 5)}-{line + 12}, then rebuild that hunk."
+            )
+        return guidance(failure)
+    if failure:
+        return "Correct the recorded failure with a focused patch before repeating the check."
+    return (
+        missing_tests(state)
+        or planning.outstanding(state)
+        or ("Apply the next concrete edit or verify the current changes.")
+    )
+
+
+def read_redirect(state, action):
+    reads, failure = _since_progress(state)
+    if not state.modified_files and not failure:
+        return None
+    path = action.arguments.get("path")
+    start = action.arguments.get("start_line") or 1
+    if not isinstance(path, str) or not isinstance(start, int) or start < 1:
+        return None
+    same = [d for d in reads if d.get("path") == path]
+    if same:
+        resume = read_resume(same[0])
+        if resume and start == resume and start > same[0].get("start_line", 1):
+            return None
+    if failure and failure.name == "code.apply_patch":
+        location = _patch_location(failure)
+        if location and path == location[0] and not same:
+            return None
+    if len(reads) < (3 if failure else 4) or (not same and len(reads) < 6):
+        return None
+    return {
+        "reason": "read_loop",
+        "required_next_behavior": "change_strategy",
+        "message": f"Skipped another file read after {len(reads)} reads without an edit or test. "
+        + next_move(state)
+        + " Use repo.search_code for a missing symbol.",
+    }
+
+
+def repair_instruction(state):
+    reads, failure = _since_progress(state)
+    if failure and failure.name == "code.apply_patch":
+        return next_move(state)
+    if len(reads) >= 3 and (state.modified_files or failure):
+        return "Reuse existing excerpts. " + next_move(state)
+    return ""
+
+
 def before_dispatch(state: DevPilotState, decision: AgentDecision) -> dict | None:
     """Return actionable feedback without invoking a tool or spending a test retry."""
     if decision.plan_update:
@@ -205,8 +308,8 @@ def before_dispatch(state: DevPilotState, decision: AgentDecision) -> dict | Non
         )
         if return_on_pass:
             return return_on_pass
-    if not is_custom(state):
-        return None
+    if action and action.tool == "repo.read_file":
+        return read_redirect(state, action)
     if decision.finish or (action and action.tool in WRITES):
         reason = planning.required(state)
         if reason and not state.progress:
@@ -216,6 +319,9 @@ def before_dispatch(state: DevPilotState, decision: AgentDecision) -> dict | Non
                 "message": reason,
             }
     if not action or action.tool not in {"test.run", "code.apply_patch"}:
+        return None
+    # Baseline test failures before the first edit use the existing retry budget.
+    if action.tool == "test.run" and not is_custom(state) and not state.modified_files:
         return None
     key = fingerprint(action)
     for obs in reversed(state.observations):

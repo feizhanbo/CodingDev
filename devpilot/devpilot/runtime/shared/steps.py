@@ -188,13 +188,17 @@ class ExecutionSteps:
         if count >= 3:
             raise GuardrailViolation(f"Repeated invalid file plan: {message}")
 
-    def plan_feedback_step(self, state, decision, plan_update_feedback):
+    def plan_feedback_step(
+        self, state, decision, plan_update_feedback, *, workspace=None, trusted_files=None
+    ):
         run_id = state.run_id
         # Handle plan update
         if decision.plan_update:
             event = "plan_updated" if state.plan else "plan_created"
             try:
-                planning.install(state, decision.plan_update, self.config.max_modified_files)
+                planning.install(
+                    state, decision.plan_update, self.config.max_modified_files, workspace=workspace
+                )
             except ValueError as exc:
                 self._plan_rejected(state, str(exc), invalid=True)
                 return
@@ -205,10 +209,21 @@ class ExecutionSteps:
             # If only plan_update (no action), still increment step
             # and try to advance phase
             if not decision.action:
+                from devpilot.verification.evidence import is_test
+
+                protected = [
+                    s.target
+                    for s in state.plan.steps
+                    if s.target
+                    and is_test(s.target)
+                    and trusted_files
+                    and "baseline/" + s.target in trusted_files
+                ]
                 obs = Observation(
                     step_id=state.total_steps + 1,
                     source="runtime",
                     name="plan_update",
+                    data={"protected_targets": protected} if protected else None,
                     success=True,
                     summary=f"Plan updated (revision {state.plan.revision})",
                 )
@@ -220,14 +235,17 @@ class ExecutionSteps:
         # iteration. Placed after plan_update handling so the feedback
         # is observations[-1] (highest recency / not buried).
         if plan_update_feedback:
-            if plan_update_feedback.get("reason") == "unchanged_pass":
+            reason = plan_update_feedback.get("reason")
+            if reason in {"unchanged_pass", "read_loop", "unchanged_failure"}:
                 last = state.observations[-2:]
                 if len(last) == 2 and all(
                     o.name == "guardrail_feedback"
-                    and (o.data or {}).get("reason") == "unchanged_pass"
+                    and (o.data or {}).get("reason") == reason
                     for o in last
                 ):
-                    raise GuardrailViolation("Repeated passing test requests without changes")
+                    if reason == "unchanged_pass":
+                        raise GuardrailViolation("Repeated passing test requests without changes")
+                    raise GuardrailViolation(f"Repeated redirects without progress: {reason}")
             feedback_obs = Observation(
                 step_id=state.total_steps + 1,
                 source="runtime",
@@ -241,8 +259,9 @@ class ExecutionSteps:
             )
             self.state_manager.add_observation(state, feedback_obs)
 
-
-    def observe_step(self, state, decision, tool_result, tool_duration, start_time):
+    def observe_step(
+        self, state, decision, tool_result, tool_duration, start_time, workspace=None
+    ):
         run_id = state.run_id
         task = state.task
         # Enrich failed test.run output with structured failure
@@ -256,7 +275,7 @@ class ExecutionSteps:
         if diagnosis := strategy.diagnosis(state, decision.action):
             self._emit("repair_guidance", diagnosis)
             self._trace(run_id, state.total_steps, state.phase, "repair_guidance", data=diagnosis)
-        if planning.record(state, decision.action, tool_result):
+        if planning.record(state, decision.action, tool_result, workspace=workspace):
             self._publish_progress(state)
         self._maybe_advance_phase(state, decision)
         self.metrics.record_tool_call(tool_result.success)

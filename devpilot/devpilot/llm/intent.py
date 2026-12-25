@@ -20,7 +20,12 @@ For missing consequential business rules ask up to three focused questions toget
 omit draft until resolved. For clear changes create draft with testable criteria,
 explicit constraints, proposed assumptions clearly separated. Do not invent requirements.
 Keep unconfirmed behavior (e.g. how to handle an unknown parameter) out of criteria.
-Clarify consequential ambiguities. Never promote assumptions to acceptance criteria.
+After user clarification, draft the confirmed subset when the target, desired behavior
+and compatibility are clear. Keep unspecified edge cases and implementation details
+in assumptions as open points. Never add an unconfirmed error policy to criteria.
+Keep asking for permission, destructive scope, conflicting requirements or missing core rules.
+For code review, diagnosis and explanation, local Python source is available in the next step.
+Do not ask the user to supply local code. Ask for missing production data when needed.
 A restriction on production code paired with an explicit tests-only change is intent test.
 Do not interpret a restriction on all writes or a read-only request as permission to add tests.
 If new tests are requested, include a separate criterion exactly "新增测试" or "Add tests".
